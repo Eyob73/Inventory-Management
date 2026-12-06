@@ -1,0 +1,16 @@
+**/.git
+**/.gitignore
+**/.vs
+**/.vscode
+**/bin
+**/obj
+**/out
+**/TestResults
+**/appsettings.Development.json
+**/*.user
+**/*.suo
+**/*.log
+build_err.txt
+ef_output.txt
+Inventory-Management.Tests/
+

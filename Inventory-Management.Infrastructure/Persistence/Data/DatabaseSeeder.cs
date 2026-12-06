@@ -8,12 +8,31 @@ namespace Inventory_Management.Infrastructure.Persistence.Data;
 
 public static class DatabaseSeeder
 {
-    public static async Task SeedAsync(AppDbContext context, UserManager<AppUser> userManager, RoleManager<IdentityRole> roleManager)
+    public static async Task SeedAsync(
+        AppDbContext context,
+        UserManager<AppUser> userManager,
+        RoleManager<IdentityRole> roleManager,
+        bool seedDemoData = true)
     {
         // Ensure database is updated to latest migration
         await context.Database.MigrateAsync();
 
-        // ─── 1. Seed Tenants ───────────────────────────────────────────────────
+        // ─── 1. Seed Roles ─────────────────────────────────────────────────────
+        string[] roles = { "SystemAdmin", "Admin", "Manager", "Sales" };
+        foreach (var role in roles)
+        {
+            if (!await roleManager.RoleExistsAsync(role))
+            {
+                await roleManager.CreateAsync(new IdentityRole(role));
+            }
+        }
+
+        if (!seedDemoData)
+        {
+            return;
+        }
+
+        // ─── 2. Seed Tenants ───────────────────────────────────────────────────
         var acmeTenant = new Tenant
         {
             Id = new Guid("11111111-1111-1111-1111-111111111111"),
@@ -107,16 +126,7 @@ public static class DatabaseSeeder
 
         await context.SaveChangesAsync();
 
-        // ─── 3. Seed Roles and Users ──────────────────────────────────────────
-        string[] roles = { "SystemAdmin", "Admin", "Manager", "Sales" };
-        foreach (var role in roles)
-        {
-            if (!await roleManager.RoleExistsAsync(role))
-            {
-                await roleManager.CreateAsync(new IdentityRole(role));
-            }
-        }
-
+        // ─── 3. Seed Demo Users ────────────────────────────────────────────────
         // Helper function to create users
         async Task CreateUserAsync(string email, string firstName, string lastName, string role, Guid? tenantId)
         {
