@@ -28,8 +28,8 @@ RUN apt-get update && apt-get install -y libgssapi-krb5-2 && rm -rf /var/lib/apt
 
 COPY --from=publish /app/publish .
 
-# Render assigns a port dynamically via the PORT environment variable.
-# We configure ASP.NET Core to listen on this port.
-ENV ASPNETCORE_URLS=http://+:${PORT:-8080}
+# Cloud platforms (e.g., AletCloud, Render) inject PORT dynamically at runtime.
+# Expand PORT at container startup and bind to 0.0.0.0 so platform health checks succeed.
+EXPOSE 8080
 
-ENTRYPOINT ["dotnet", "Inventory-Management.Api.dll"]
+ENTRYPOINT ["sh", "-c", "export ASPNETCORE_URLS=\"http://0.0.0.0:${PORT:-8080}\"; unset ASPNETCORE_HTTP_PORTS; exec dotnet Inventory-Management.Api.dll"]
