@@ -22,6 +22,7 @@ public class GetAllProductsQueryHandler : IRequestHandler<GetAllProductsQuery, I
         return products.Select(p => new ProductDto
         {
             Id = p.Id,
+            TenantId = p.TenantId,
             Name = p.Name,
             SKU = p.SKU,
             Barcode = p.Barcode,

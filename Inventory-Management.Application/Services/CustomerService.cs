@@ -58,6 +58,7 @@ public class CustomerService : ICustomerService
         return new CustomerDetailDto
         {
             Id = customer.Id,
+            TenantId = customer.TenantId,
             Name = customer.Name,
             Email = customer.Email,
             PhoneNumber = customer.PhoneNumber,
@@ -82,6 +83,7 @@ public class CustomerService : ICustomerService
             return new CustomerDto
             {
                 Id = c.Id,
+                TenantId = c.TenantId,
                 Name = c.Name,
                 Email = c.Email,
                 PhoneNumber = c.PhoneNumber,
@@ -137,6 +139,7 @@ public class CustomerService : ICustomerService
         return new CustomerDto
         {
             Id = customer.Id,
+            TenantId = customer.TenantId,
             Name = customer.Name,
             Email = customer.Email,
             PhoneNumber = customer.PhoneNumber,
@@ -193,6 +196,7 @@ public class CustomerService : ICustomerService
         return new CustomerDto
         {
             Id = customer.Id,
+            TenantId = customer.TenantId,
             Name = customer.Name,
             Email = customer.Email,
             PhoneNumber = customer.PhoneNumber,

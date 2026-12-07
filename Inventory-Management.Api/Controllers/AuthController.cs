@@ -24,9 +24,44 @@ public class AuthController : ControllerBase
     }
 
     [HttpPost("register")]
-    public async Task<IActionResult> Register([FromBody] RegisterRequestDto request)
+    public async Task<IActionResult> Register(
+        [FromBody] RegisterRequestDto request,
+        [FromServices] ICurrentTenant currentTenant)
     {
-        var (success, errors, alreadyExists) = await _authService.RegisterAsync(request);
+        var effectiveRequest = request;
+        if (User.Identity?.IsAuthenticated == true)
+        {
+            if (!User.IsInRole("SystemAdmin"))
+            {
+                if (!User.IsInRole("Admin") || !currentTenant.TenantId.HasValue)
+                {
+                    return Forbid();
+                }
+
+                if (request.TenantId.HasValue && request.TenantId.Value != currentTenant.TenantId.Value)
+                {
+                    return Forbid();
+                }
+
+                if (string.Equals(request.Role?.Trim(), "SystemAdmin", StringComparison.OrdinalIgnoreCase))
+                {
+                    return Forbid();
+                }
+
+                effectiveRequest = request with { TenantId = currentTenant.TenantId.Value };
+            }
+        }
+        else
+        {
+            if (request.TenantId.HasValue)
+            {
+                return BadRequest(new { errors = new[] { "Public registration cannot specify a tenant." } });
+            }
+
+            effectiveRequest = request with { TenantId = null, Role = "User" };
+        }
+
+        var (success, errors, alreadyExists) = await _authService.RegisterAsync(effectiveRequest);
         if (alreadyExists)
         {
             return Ok(new { message = "Registration request received." });

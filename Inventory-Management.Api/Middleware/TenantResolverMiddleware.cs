@@ -46,6 +46,10 @@ public class TenantResolverMiddleware
                     }
                 }
             }
+            else if (!context.User.IsInRole("SystemAdmin"))
+            {
+                currentTenant.SetTenant(Guid.Empty);
+            }
         }
 
         await _next(context);

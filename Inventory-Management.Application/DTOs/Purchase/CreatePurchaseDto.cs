@@ -28,6 +28,7 @@ public class UpdatePurchaseDto
 public class PurchaseDto
 {
     public Guid Id { get; set; }
+    public Guid? TenantId { get; set; }
     public string PurchaseNumber { get; set; } = string.Empty;
     public Guid? SupplierId { get; set; }
     public string? SupplierName { get; set; }

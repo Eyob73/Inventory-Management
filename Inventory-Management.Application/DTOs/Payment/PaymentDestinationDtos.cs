@@ -6,6 +6,7 @@ namespace Inventory_Management.Application.DTOs.Payment;
 public class PaymentDestinationDto
 {
     public Guid Id { get; set; }
+    public Guid? TenantId { get; set; }
     public string Name { get; set; } = string.Empty;
     public PaymentDestinationType Type { get; set; }
     public string TypeName => Type.ToString();

@@ -29,6 +29,7 @@ public class GetBottleTransactionsQueryHandler : IRequestHandler<GetBottleTransa
             .Select(x => new BottleTransactionDto
             {
                 Id = x.Id,
+                TenantId = x.TenantId,
                 BottleTypeId = x.BottleTypeId,
                 BottleTypeName = x.BottleType!.Name,
                 CustomerId = x.CustomerId,

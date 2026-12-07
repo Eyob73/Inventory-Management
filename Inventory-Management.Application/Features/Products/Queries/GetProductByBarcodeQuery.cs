@@ -28,6 +28,7 @@ public class GetProductByBarcodeQueryHandler : IRequestHandler<GetProductByBarco
         return new ProductDto
         {
             Id = product.Id,
+            TenantId = product.TenantId,
             Name = product.Name,
             SKU = product.SKU,
             Barcode = product.Barcode,

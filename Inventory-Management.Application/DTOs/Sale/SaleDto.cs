@@ -5,6 +5,7 @@ namespace Inventory_Management.Application.DTOs.Sale;
 public class SaleDto
 {
     public Guid Id { get; set; }
+    public Guid? TenantId { get; set; }
     public string SaleNumber { get; set; } = string.Empty;
     public DateTime SaleDate { get; set; }
     

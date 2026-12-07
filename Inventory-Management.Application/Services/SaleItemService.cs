@@ -74,6 +74,7 @@ public class SaleItemService : ISaleItemService
     private static SaleItemDto MapToDto(SaleItem s) => new()
     {
         Id = s.Id,
+        TenantId = s.TenantId,
         SaleId = s.SaleId,
         ProductId = s.ProductId,
         ProductName = s.ProductName,

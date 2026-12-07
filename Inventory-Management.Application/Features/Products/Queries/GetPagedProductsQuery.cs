@@ -56,6 +56,7 @@ public class GetPagedProductsQueryHandler : IRequestHandler<GetPagedProductsQuer
         var mappedItems = items.Select(p => new ProductDto
         {
             Id = p.Id,
+            TenantId = p.TenantId,
             Name = p.Name,
             SKU = p.SKU,
             Barcode = p.Barcode,

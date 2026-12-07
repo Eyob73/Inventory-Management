@@ -65,6 +65,7 @@ public class UsersController : ControllerBase
     }
 
     [HttpPost]
+    [Authorize(Roles = "Admin,SystemAdmin")]
     [EndpointSummary("Create a new user")]
     [EndpointDescription("Registers a new user account with initial role and tenant association.")]
     [ProducesResponseType(typeof(UserDto), StatusCodes.Status201Created)]
@@ -119,6 +120,7 @@ public class UsersController : ControllerBase
     }
 
     [HttpPut("{id}")]
+    [Authorize(Roles = "Admin,SystemAdmin")]
     [EndpointSummary("Update an existing user")]
     [EndpointDescription("Updates user profile details, tenant assignment, or assigned roles.")]
     [ProducesResponseType(typeof(UserDto), StatusCodes.Status200OK)]
@@ -139,6 +141,7 @@ public class UsersController : ControllerBase
     }
 
     [HttpDelete("{id}")]
+    [Authorize(Roles = "Admin,SystemAdmin")]
     [EndpointSummary("Delete a user account")]
     [EndpointDescription("Removes a user account permanently from the system.")]
     [ProducesResponseType(StatusCodes.Status204NoContent)]
@@ -159,6 +162,7 @@ public class UsersController : ControllerBase
     }
 
     [HttpPost("{id}/toggle-lock")]
+    [Authorize(Roles = "Admin,SystemAdmin")]
     [EndpointSummary("Toggle user lockout status")]
     [EndpointDescription("Locks or unlocks a user account to grant or revoke system access.")]
     [ProducesResponseType(StatusCodes.Status200OK)]

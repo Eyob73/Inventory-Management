@@ -347,6 +347,7 @@ public class SaleService : ISaleService
         return new()
         {
             Id = s.Id,
+            TenantId = s.TenantId,
             SaleNumber = s.SaleNumber,
             SaleDate = s.SaleDate,
             CustomerId = s.CustomerId,
@@ -375,6 +376,7 @@ public class SaleService : ISaleService
             Items = s.SaleItems.Select(si => new SaleItemDto
             {
                 Id = si.Id,
+                TenantId = si.TenantId,
                 SaleId = si.SaleId,
                 ProductId = si.ProductId,
                 ProductName = si.ProductName,

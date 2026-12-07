@@ -93,6 +93,7 @@ public class PurchaseItemService : IPurchaseItemService
     private static PurchaseItemDto MapToDto(PurchaseItem p) => new()
     {
         Id = p.Id,
+        TenantId = p.TenantId,
         PurchaseId = p.PurchaseId,
         ProductId = p.ProductId,
         Quantity = p.Quantity,

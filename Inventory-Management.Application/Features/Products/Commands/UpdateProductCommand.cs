@@ -13,15 +13,25 @@ public class UpdateProductCommandHandler : IRequestHandler<UpdateProductCommand,
 {
     private readonly IGenericRepository<Product> _productRepository;
     private readonly IGenericRepository<BottleType> _bottleTypeRepository;
+    private readonly IGenericRepository<Category>? _categoryRepository;
+    private readonly IGenericRepository<Supplier>? _supplierRepository;
     private readonly IUnitOfWork _unitOfWork;
     private readonly IFileStorageService _fileStorageService;
 
-    public UpdateProductCommandHandler(IGenericRepository<Product> productRepository, IGenericRepository<BottleType> bottleTypeRepository, IUnitOfWork unitOfWork, IFileStorageService fileStorageService)
+    public UpdateProductCommandHandler(
+        IGenericRepository<Product> productRepository,
+        IGenericRepository<BottleType> bottleTypeRepository,
+        IUnitOfWork unitOfWork,
+        IFileStorageService fileStorageService,
+        IGenericRepository<Category>? categoryRepository = null,
+        IGenericRepository<Supplier>? supplierRepository = null)
     {
         _productRepository = productRepository;
         _bottleTypeRepository = bottleTypeRepository;
         _unitOfWork = unitOfWork;
         _fileStorageService = fileStorageService;
+        _categoryRepository = categoryRepository;
+        _supplierRepository = supplierRepository;
     }
 
     public async Task<ProductDto> Handle(UpdateProductCommand command, CancellationToken cancellationToken)
@@ -61,11 +71,24 @@ public class UpdateProductCommandHandler : IRequestHandler<UpdateProductCommand,
             product.ImageUrl = null;
         }
 
-                decimal depositAmount = 0;
+        if (_categoryRepository != null)
+        {
+            _ = await _categoryRepository.GetByIdAsync(dto.CategoryId)
+                ?? throw new ArgumentException($"Category with ID '{dto.CategoryId}' was not found.");
+        }
+
+        if (_supplierRepository != null && dto.SupplierId.HasValue)
+        {
+            _ = await _supplierRepository.GetByIdAsync(dto.SupplierId.Value)
+                ?? throw new ArgumentException($"Supplier with ID '{dto.SupplierId}' was not found.");
+        }
+
+        decimal depositAmount = 0;
         if (dto.IsReturnable && dto.BottleTypeId.HasValue)
         {
-            var bt = await _bottleTypeRepository.GetByIdAsync(dto.BottleTypeId.Value);
-            if (bt != null) depositAmount = bt.DepositAmount;
+            var bt = await _bottleTypeRepository.GetByIdAsync(dto.BottleTypeId.Value)
+                ?? throw new ArgumentException($"Bottle type with ID '{dto.BottleTypeId}' was not found.");
+            depositAmount = bt.DepositAmount;
         }
 
         product.Name = dto.Name;
@@ -89,6 +112,7 @@ public class UpdateProductCommandHandler : IRequestHandler<UpdateProductCommand,
         return new ProductDto
         {
             Id = product.Id,
+            TenantId = product.TenantId,
             Name = product.Name,
             SKU = product.SKU,
             Barcode = product.Barcode,

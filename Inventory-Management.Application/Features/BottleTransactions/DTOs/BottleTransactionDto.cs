@@ -3,6 +3,7 @@ namespace Inventory_Management.Application.Features.BottleTransactions.DTOs;
 public class BottleTransactionDto
 {
     public Guid Id { get; set; }
+    public Guid? TenantId { get; set; }
     public Guid BottleTypeId { get; set; }
     public string BottleTypeName { get; set; } = string.Empty;
     public Guid? CustomerId { get; set; }
