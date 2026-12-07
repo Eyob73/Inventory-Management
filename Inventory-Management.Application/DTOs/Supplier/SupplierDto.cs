@@ -3,6 +3,7 @@ namespace Inventory_Management.Application.DTOs.Supplier;
 public class SupplierDto
 {
     public Guid Id { get; set; }
+    public Guid? TenantId { get; set; }
     public string Name { get; set; } = string.Empty;
     public string ContactName { get; set; } = string.Empty;
     public string Email { get; set; } = string.Empty;

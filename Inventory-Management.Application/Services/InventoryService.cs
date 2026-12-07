@@ -263,6 +263,7 @@ public class InventoryService : IInventoryService
     private static InventoryTransactionDto MapTransaction(InventoryTransaction t) => new()
     {
         Id = t.Id,
+        TenantId = t.TenantId,
         ProductId = t.ProductId,
         ProductName = t.Product?.Name ?? string.Empty,
         SKU = t.Product?.SKU ?? string.Empty,

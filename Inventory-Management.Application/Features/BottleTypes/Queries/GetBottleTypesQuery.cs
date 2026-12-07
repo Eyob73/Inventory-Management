@@ -26,6 +26,7 @@ public class GetBottleTypesQueryHandler : IRequestHandler<GetBottleTypesQuery, L
             .Select(x => new BottleTypeDto
             {
                 Id = x.Id,
+                TenantId = x.TenantId,
                 Name = x.Name,
                 Description = x.Description,
                 DepositAmount = x.DepositAmount,

@@ -243,6 +243,7 @@ public class PaymentDestinationService : IPaymentDestinationService
         return new PaymentDestinationDto
         {
             Id = destination.Id,
+            TenantId = destination.TenantId,
             Name = destination.Name,
             Type = destination.Type,
             BankCode = destination.BankCode,

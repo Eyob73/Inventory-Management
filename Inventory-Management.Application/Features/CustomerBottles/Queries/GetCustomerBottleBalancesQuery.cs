@@ -35,6 +35,7 @@ public class GetCustomerBottleBalancesQueryHandler : IRequestHandler<GetCustomer
         return await query.Select(x => new CustomerBottleBalanceDto
         {
             Id = x.Id,
+            TenantId = x.TenantId,
             CustomerId = x.CustomerId,
             CustomerName = x.Customer != null ? x.Customer.Name : "Walk-in / Anonymous",
             BottleTypeId = x.BottleTypeId,

@@ -392,6 +392,7 @@ public class PurchaseService : IPurchaseService
     private static PurchaseDto MapToDto(Purchase p) => new()
     {
         Id = p.Id,
+        TenantId = p.TenantId,
         PurchaseNumber = p.PurchaseNumber,
         SupplierId = p.SupplierId,
         SupplierName = p.Supplier?.Name,
@@ -405,6 +406,7 @@ public class PurchaseService : IPurchaseService
         Items = p.PurchaseItems.Select(i => new PurchaseItemDto
         {
             Id = i.Id,
+            TenantId = i.TenantId,
             PurchaseId = i.PurchaseId,
             ProductId = i.ProductId,
             ProductName = i.Product?.Name ?? string.Empty,

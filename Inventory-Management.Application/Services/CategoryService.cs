@@ -33,6 +33,7 @@ public class CategoryService : ICategoryService
             .Select(p => new ProductDto
             {
                 Id = p.Id,
+                TenantId = p.TenantId,
                 Name = p.Name,
                 SKU = p.SKU,
                 Barcode = p.Barcode,
@@ -51,6 +52,7 @@ public class CategoryService : ICategoryService
         return new CategoryDetailDto
         {
             Id = category.Id,
+            TenantId = category.TenantId,
             Name = category.Name,
             Description = category.Description,
             IsActive = category.IsActive,
@@ -150,6 +152,7 @@ public class CategoryService : ICategoryService
     private static CategoryDto MapToDto(Category c, int productCount) => new()
     {
         Id = c.Id,
+        TenantId = c.TenantId,
         Name = c.Name,
         Description = c.Description,
         IsActive = c.IsActive,

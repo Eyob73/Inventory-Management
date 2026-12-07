@@ -59,6 +59,7 @@ public class GetPagedBottleInventoryQueryHandler : IRequestHandler<GetPagedBottl
         var items = inventoryPage.Select(x => new BottleInventoryDto
         {
             Id = x.Id,
+            TenantId = x.TenantId,
             BottleTypeId = x.BottleTypeId,
             BottleTypeName = x.BottleType!.Name,
             FullBottles = products.Where(p => p.BottleTypeId == x.BottleTypeId).Sum(p => p.QuantityInStock),

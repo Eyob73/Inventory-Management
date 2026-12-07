@@ -115,13 +115,25 @@ public class AppDbContext : IdentityDbContext<AppUser>
 
         foreach (var entry in ChangeTracker.Entries())
         {
-            // Auto-assign TenantId on new multi-tenant entities
-            if (entry.State == EntityState.Added
-                && entry.Entity is IMultiTenant multiTenantEntity
-                && multiTenantEntity.TenantId == null
-                && _currentTenant?.TenantId != null)
+            if (entry.Entity is IMultiTenant multiTenantEntity && _currentTenant?.TenantId != null)
             {
-                multiTenantEntity.TenantId = _currentTenant.TenantId;
+                if (entry.State == EntityState.Added)
+                {
+                    if (multiTenantEntity.TenantId != null && multiTenantEntity.TenantId != _currentTenant.TenantId)
+                    {
+                        throw new UnauthorizedAccessException("Cannot create records for a different tenant.");
+                    }
+                    multiTenantEntity.TenantId = _currentTenant.TenantId;
+                }
+                else if (entry.State == EntityState.Modified || entry.State == EntityState.Deleted)
+                {
+                    var originalTenantId = entry.Property(nameof(IMultiTenant.TenantId)).OriginalValue as Guid?;
+                    if (multiTenantEntity.TenantId != _currentTenant.TenantId ||
+                        (originalTenantId.HasValue && originalTenantId != _currentTenant.TenantId))
+                    {
+                        throw new UnauthorizedAccessException("Cannot modify or delete records belonging to a different tenant.");
+                    }
+                }
             }
 
             // Convert hard-delete to soft-delete for ISoftDelete entities

@@ -56,6 +56,7 @@ public class GetPagedBottleTypesQueryHandler : IRequestHandler<GetPagedBottleTyp
             .Select(x => new BottleTypeDto
             {
                 Id = x.Id,
+                TenantId = x.TenantId,
                 Name = x.Name,
                 Description = x.Description,
                 DepositAmount = x.DepositAmount,

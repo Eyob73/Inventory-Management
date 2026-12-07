@@ -11,18 +11,26 @@ public class UserService : IUserService
 {
     private readonly UserManager<AppUser> _userManager;
     private readonly RoleManager<IdentityRole> _roleManager;
+    private readonly ICurrentTenant? _currentTenant;
 
     public UserService(
         UserManager<AppUser> userManager,
-        RoleManager<IdentityRole> roleManager)
+        RoleManager<IdentityRole> roleManager,
+        ICurrentTenant? currentTenant = null)
     {
         _userManager = userManager;
         _roleManager = roleManager;
+        _currentTenant = currentTenant;
     }
 
     public async Task<IEnumerable<UserDto>> GetAllAsync(CancellationToken cancellationToken = default)
     {
-        var users = await _userManager.Users.ToListAsync(cancellationToken);
+        var query = _userManager.Users.AsQueryable();
+        if (_currentTenant?.TenantId != null)
+        {
+            query = query.Where(u => u.TenantId == _currentTenant.TenantId);
+        }
+        var users = await query.ToListAsync(cancellationToken);
         var userDtos = new List<UserDto>();
 
         foreach (var user in users)
@@ -40,7 +48,11 @@ public class UserService : IUserService
 
         var query = _userManager.Users.AsQueryable();
 
-        if (!string.IsNullOrWhiteSpace(tenantId))
+        if (_currentTenant?.TenantId != null)
+        {
+            query = query.Where(u => u.TenantId == _currentTenant.TenantId);
+        }
+        else if (!string.IsNullOrWhiteSpace(tenantId))
         {
             if (tenantId.ToLower() == "system")
             {
@@ -92,13 +104,29 @@ public class UserService : IUserService
     public async Task<UserDto?> GetByIdAsync(string id, CancellationToken cancellationToken = default)
     {
         var user = await _userManager.FindByIdAsync(id);
-        if (user == null) return null;
+        if (user == null || (_currentTenant?.TenantId != null && user.TenantId != _currentTenant.TenantId))
+        {
+            return null;
+        }
 
         return await MapToDtoAsync(user);
     }
 
     public async Task<(bool Success, UserDto? User, IEnumerable<string>? Errors)> CreateAsync(CreateUserDto dto, CancellationToken cancellationToken = default)
     {
+        if (_currentTenant?.TenantId != null)
+        {
+            if (dto.TenantId.HasValue && dto.TenantId.Value != _currentTenant.TenantId.Value)
+            {
+                return (false, null, new[] { "Cannot create a user for a different tenant." });
+            }
+            if (!string.IsNullOrWhiteSpace(dto.Role) &&
+                string.Equals(dto.Role.Trim(), "SystemAdmin", StringComparison.OrdinalIgnoreCase))
+            {
+                return (false, null, new[] { "Tenant administrators cannot assign SystemAdmin role." });
+            }
+        }
+
         var existingUser = await _userManager.FindByEmailAsync(dto.Email);
         if (existingUser != null)
         {
@@ -112,7 +140,7 @@ public class UserService : IUserService
             FirstName = dto.FirstName,
             LastName = dto.LastName,
             PhoneNumber = dto.PhoneNumber,
-            TenantId = dto.TenantId
+            TenantId = _currentTenant?.TenantId ?? dto.TenantId
         };
 
         var result = await _userManager.CreateAsync(user, dto.Password);
@@ -137,9 +165,22 @@ public class UserService : IUserService
     public async Task<(bool Success, UserDto? User, IEnumerable<string>? Errors)> UpdateAsync(string id, UpdateUserDto dto, CancellationToken cancellationToken = default)
     {
         var user = await _userManager.FindByIdAsync(id);
-        if (user == null)
+        if (user == null || (_currentTenant?.TenantId != null && user.TenantId != _currentTenant.TenantId))
         {
             return (false, null, new[] { "User not found." });
+        }
+
+        if (_currentTenant?.TenantId != null)
+        {
+            if (dto.TenantId.HasValue && dto.TenantId.Value != _currentTenant.TenantId.Value)
+            {
+                return (false, null, new[] { "Cannot reassign user to a different tenant." });
+            }
+            if (!string.IsNullOrWhiteSpace(dto.Role) &&
+                string.Equals(dto.Role.Trim(), "SystemAdmin", StringComparison.OrdinalIgnoreCase))
+            {
+                return (false, null, new[] { "Tenant administrators cannot assign SystemAdmin role." });
+            }
         }
 
         user.Email = dto.Email;
@@ -147,7 +188,11 @@ public class UserService : IUserService
         user.FirstName = dto.FirstName;
         user.LastName = dto.LastName;
         user.PhoneNumber = dto.PhoneNumber;
-        if (dto.TenantId.HasValue)
+        if (_currentTenant?.TenantId != null)
+        {
+            user.TenantId = _currentTenant.TenantId;
+        }
+        else if (dto.TenantId.HasValue)
         {
             if (dto.TenantId.Value == Guid.Empty)
             {
@@ -201,7 +246,7 @@ public class UserService : IUserService
     public async Task<(bool Success, IEnumerable<string>? Errors)> DeleteAsync(string id, CancellationToken cancellationToken = default)
     {
         var user = await _userManager.FindByIdAsync(id);
-        if (user == null)
+        if (user == null || (_currentTenant?.TenantId != null && user.TenantId != _currentTenant.TenantId))
         {
             return (false, new[] { "User not found." });
         }
@@ -218,7 +263,7 @@ public class UserService : IUserService
     public async Task<(bool Success, bool IsLockedOut, IEnumerable<string>? Errors)> ToggleLockoutAsync(string id, CancellationToken cancellationToken = default)
     {
         var user = await _userManager.FindByIdAsync(id);
-        if (user == null)
+        if (user == null || (_currentTenant?.TenantId != null && user.TenantId != _currentTenant.TenantId))
         {
             return (false, false, new[] { "User not found." });
         }

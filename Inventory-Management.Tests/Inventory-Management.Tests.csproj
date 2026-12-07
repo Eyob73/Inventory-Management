@@ -12,6 +12,7 @@
     <ProjectReference Include="..\Inventory-Management.Domain\Inventory-Management.Domain.csproj" />
     <ProjectReference Include="..\Inventory-Management.Application\Inventory-Management.Application.csproj" />
     <ProjectReference Include="..\Inventory-Management.Infrastructure\Inventory-Management.Infrastructure.csproj" />
+    <ProjectReference Include="..\Inventory-Management.Api\Inventory-Management.Api.csproj" />
   </ItemGroup>
 
   <ItemGroup>

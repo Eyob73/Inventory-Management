@@ -14,19 +14,22 @@ public class NotificationService : INotificationService
     private readonly IWebPushService _webPushService;
     private readonly UserManager<AppUser> _userManager;
     private readonly IUnitOfWork _unitOfWork;
+    private readonly ICurrentTenant? _currentTenant;
 
     public NotificationService(
         IGenericRepository<Notification> notificationRepository,
         INotificationDispatcher dispatcher,
         IWebPushService webPushService,
         UserManager<AppUser> userManager,
-        IUnitOfWork unitOfWork)
+        IUnitOfWork unitOfWork,
+        ICurrentTenant? currentTenant = null)
     {
         _notificationRepository = notificationRepository;
         _dispatcher = dispatcher;
         _webPushService = webPushService;
         _userManager = userManager;
         _unitOfWork = unitOfWork;
+        _currentTenant = currentTenant;
     }
 
     public async Task SendToUserAsync(string userId, NotificationDto dto, CancellationToken cancellationToken = default)
@@ -49,6 +52,7 @@ public class NotificationService : INotificationService
         await _unitOfWork.SaveChangesAsync();
 
         dto.Id = notification.Id;
+        dto.TenantId = notification.TenantId ?? _currentTenant?.TenantId ?? dto.TenantId;
         dto.Timestamp = notification.CreatedAt;
         dto.Read = false;
 
@@ -67,6 +71,10 @@ public class NotificationService : INotificationService
             var roleUsers = await _userManager.GetUsersInRoleAsync(role);
             foreach (var u in roleUsers)
             {
+                if (_currentTenant?.TenantId != null && u.TenantId != _currentTenant.TenantId)
+                {
+                    continue;
+                }
                 users.Add(u);
             }
         }
@@ -140,6 +148,7 @@ public class NotificationService : INotificationService
     private static NotificationDto MapToDto(Notification n) => new()
     {
         Id = n.Id,
+        TenantId = n.TenantId,
         Title = n.Title,
         Message = n.Message,
         Type = n.Type,

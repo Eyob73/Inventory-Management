@@ -38,6 +38,7 @@ public class GetBottleInventoryQueryHandler : IRequestHandler<GetBottleInventory
         return inventory.Select(x => new BottleInventoryDto
         {
             Id = x.Id,
+            TenantId = x.TenantId,
             BottleTypeId = x.BottleTypeId,
             BottleTypeName = x.BottleType!.Name,
             FullBottles = products.Where(p => p.BottleTypeId == x.BottleTypeId).Sum(p => p.QuantityInStock),

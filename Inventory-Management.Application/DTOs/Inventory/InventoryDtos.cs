@@ -3,6 +3,7 @@ namespace Inventory_Management.Application.DTOs.Inventory;
 public class InventoryTransactionDto
 {
     public Guid Id { get; set; }
+    public Guid? TenantId { get; set; }
     public Guid ProductId { get; set; }
     public string ProductName { get; set; } = string.Empty;
     public string SKU { get; set; } = string.Empty;

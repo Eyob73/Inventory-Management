@@ -56,6 +56,7 @@ public class SupplierService : ISupplierService
         return new SupplierDetailDto
         {
             Id = supplier.Id,
+            TenantId = supplier.TenantId,
             Name = supplier.Name,
             ContactName = supplier.ContactName,
             Email = supplier.Email,
@@ -208,6 +209,7 @@ public class SupplierService : ISupplierService
     private static SupplierDto MapToDto(Supplier s, int count, decimal total) => new()
     {
         Id = s.Id,
+        TenantId = s.TenantId,
         Name = s.Name,
         ContactName = s.ContactName,
         Email = s.Email,
