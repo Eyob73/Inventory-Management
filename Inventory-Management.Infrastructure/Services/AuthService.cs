@@ -59,7 +59,7 @@ public class AuthService : IAuthService
         return (true, null, false);
     }
 
-    public async Task<(string AccessToken, string RefreshToken)> LoginAsync(LoginRequestDto request)
+    public async Task<(string AccessToken, string RefreshToken, DateTime ExpiresAt, bool RememberMe)> LoginAsync(LoginRequestDto request)
     {
         var user = await _userManager.FindByEmailAsync(request.Email);
         if (user == null) throw new InvalidOperationException("Invalid credentials.");
@@ -103,17 +103,22 @@ public class AuthService : IAuthService
         await _userManager.ResetAccessFailedCountAsync(user);
         var roles = await _userManager.GetRolesAsync(user);
         var accessToken = _tokenService.GenerateJwt(user, roles, tenantName);
+        var now = DateTime.UtcNow;
+        var sessionLifetime = request.RememberMe ? TimeSpan.FromDays(30) : TimeSpan.FromDays(7);
+        var expiresAt = now.Add(sessionLifetime);
         var refreshToken = new RefreshToken
         {
             Token = Guid.NewGuid().ToString("N"),
             UserId = user.Id,
-            ExpiresAt = DateTime.UtcNow.AddDays(7),
+            ExpiresAt = expiresAt,
             IsUsed = false,
-            IsRevoked = false
+            IsRevoked = false,
+            RememberMe = request.RememberMe,
+            SessionExpiresAt = expiresAt
         };
         _context.RefreshTokens.Add(refreshToken);
         await _context.SaveChangesAsync();
-        return (accessToken, refreshToken.Token);
+        return (accessToken, refreshToken.Token, expiresAt, request.RememberMe);
     }
 
     public async Task LogoutAsync(string? refreshToken)
@@ -136,8 +141,9 @@ public class AuthService : IAuthService
         await _context.SaveChangesAsync();
     }
 
-    public async Task<(string AccessToken, string RefreshToken)> RefreshAsync(string refreshToken)
+    public async Task<(string AccessToken, string RefreshToken, DateTime ExpiresAt, bool RememberMe)> RefreshAsync(string refreshToken)
     {
+        var now = DateTime.UtcNow;
         var storedToken = await _context.RefreshTokens.FirstOrDefaultAsync(rt => rt.Token == refreshToken);
         if (storedToken == null)
         {
@@ -152,8 +158,14 @@ public class AuthService : IAuthService
         // If the token was already rotated/used:
         if (storedToken.IsUsed)
         {
+            // Reject if absolute session deadline already elapsed
+            if (storedToken.SessionExpiresAt.HasValue && storedToken.SessionExpiresAt.Value <= now)
+            {
+                throw new InvalidOperationException("Refresh token expired or revoked.");
+            }
+
             // Check if it's within the rotation grace period (storedToken.ExpiresAt stores the grace period deadline)
-            if (storedToken.ExpiresAt > DateTime.UtcNow)
+            if (storedToken.ExpiresAt > now)
             {
                 var graceUser = await _userManager.FindByIdAsync(storedToken.UserId);
                 if (graceUser == null)
@@ -192,14 +204,18 @@ public class AuthService : IAuthService
                 }
 
                 var latestToken = await _context.RefreshTokens
-                    .Where(rt => rt.UserId == storedToken.UserId && !rt.IsUsed && !rt.IsRevoked && rt.ExpiresAt > DateTime.UtcNow)
+                    .Where(rt => rt.UserId == storedToken.UserId && !rt.IsUsed && !rt.IsRevoked && rt.ExpiresAt > now)
                     .OrderByDescending(rt => rt.Id)
                     .FirstOrDefaultAsync();
 
                 var graceRoles = await _userManager.GetRolesAsync(graceUser);
                 var graceAccessToken = _tokenService.GenerateJwt(graceUser, graceRoles, graceTenantName);
+                var graceExpiresAt = latestToken?.SessionExpiresAt
+                    ?? latestToken?.ExpiresAt
+                    ?? storedToken.SessionExpiresAt
+                    ?? now.AddDays(storedToken.RememberMe ? 30 : 7);
 
-                return (graceAccessToken, latestToken?.Token ?? storedToken.Token);
+                return (graceAccessToken, latestToken?.Token ?? storedToken.Token, graceExpiresAt, latestToken?.RememberMe ?? storedToken.RememberMe);
             }
 
             // Outside the grace period: genuine reuse / token theft
@@ -214,7 +230,8 @@ public class AuthService : IAuthService
             throw new InvalidOperationException("Token theft detected. All user sessions revoked.");
         }
 
-        if (storedToken.ExpiresAt < DateTime.UtcNow)
+        var effectiveExpiry = storedToken.SessionExpiresAt ?? storedToken.ExpiresAt;
+        if (storedToken.ExpiresAt <= now || effectiveExpiry <= now)
         {
             throw new InvalidOperationException("Refresh token expired or revoked.");
         }
@@ -255,24 +272,28 @@ public class AuthService : IAuthService
             tenantName = tenant.Name;
         }
 
-        // Mark current token as used and set grace period expiration to 60 seconds from now
+        // Preserve original session deadline across token rotations (30 days for RememberMe, 7 days standard)
+        var sessionExpiresAt = storedToken.SessionExpiresAt ?? storedToken.ExpiresAt;
         storedToken.IsUsed = true;
-        storedToken.ExpiresAt = DateTime.UtcNow.AddSeconds(60);
+        storedToken.SessionExpiresAt = sessionExpiresAt;
+        storedToken.ExpiresAt = now.AddSeconds(60);
 
         var newRefreshToken = new RefreshToken
         {
             Token = Guid.NewGuid().ToString("N"),
             UserId = storedToken.UserId,
-            ExpiresAt = DateTime.UtcNow.AddDays(7),
+            ExpiresAt = sessionExpiresAt,
             IsUsed = false,
-            IsRevoked = false
+            IsRevoked = false,
+            RememberMe = storedToken.RememberMe,
+            SessionExpiresAt = sessionExpiresAt
         };
         _context.RefreshTokens.Add(newRefreshToken);
         await _context.SaveChangesAsync();
 
         var roles = await _userManager.GetRolesAsync(user);
         var newAccessToken = _tokenService.GenerateJwt(user, roles, tenantName);
-        return (newAccessToken, newRefreshToken.Token);
+        return (newAccessToken, newRefreshToken.Token, sessionExpiresAt, storedToken.RememberMe);
     }
 
     public async Task ForgotPasswordAsync(ForgotPasswordRequestDto request, string clientUri)

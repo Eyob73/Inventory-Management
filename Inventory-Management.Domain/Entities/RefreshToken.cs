@@ -8,4 +8,6 @@ public class RefreshToken
     public DateTime ExpiresAt { get; set; }
     public bool IsUsed { get; set; }
     public bool IsRevoked { get; set; }
+    public bool RememberMe { get; set; }
+    public DateTime? SessionExpiresAt { get; set; }
 }

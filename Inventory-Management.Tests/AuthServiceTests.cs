@@ -1,6 +1,9 @@
 using System;
 using System.Collections.Generic;
+using System.ComponentModel.DataAnnotations;
 using System.Threading.Tasks;
+using Inventory_Management.Application.DTOs.Auth;
+using Inventory_Management.Application.DTOs.User;
 using Inventory_Management.Application.Interfaces.Services;
 using Inventory_Management.Domain.Entities;
 using Inventory_Management.Domain.Enums;
@@ -9,6 +12,7 @@ using Inventory_Management.Infrastructure.Services;
 using Microsoft.AspNetCore.Identity;
 using Microsoft.EntityFrameworkCore;
 using Microsoft.Extensions.Configuration;
+using Microsoft.Extensions.Options;
 using Moq;
 using Xunit;
 
@@ -254,5 +258,143 @@ public class AuthServiceTests : IDisposable
         var tokenInDb = await _context.RefreshTokens.FirstAsync(rt => rt.Token == "token-to-logout");
         Assert.True(tokenInDb.IsRevoked);
         Assert.True(tokenInDb.ExpiresAt < DateTime.UtcNow);
+    }
+
+    [Fact]
+    public async Task LoginAsync_WithRememberMeTrue_Issues30DaySessionAndPreservesFlag()
+    {
+        _userManagerMock.Setup(m => m.FindByEmailAsync(_testUser.Email!))
+            .ReturnsAsync(_testUser);
+        _userManagerMock.Setup(m => m.CheckPasswordAsync(_testUser, "123456"))
+            .ReturnsAsync(true);
+        _userManagerMock.Setup(m => m.ResetAccessFailedCountAsync(_testUser))
+            .ReturnsAsync(IdentityResult.Success);
+
+        var before = DateTime.UtcNow;
+        var result = await _authService.LoginAsync(new LoginRequestDto(_testUser.Email!, "123456", RememberMe: true));
+        var after = DateTime.UtcNow;
+
+        Assert.True(result.RememberMe);
+        Assert.InRange(result.ExpiresAt, before.AddDays(30).AddSeconds(-2), after.AddDays(30).AddSeconds(2));
+
+        var stored = await _context.RefreshTokens.FirstAsync(rt => rt.Token == result.RefreshToken);
+        Assert.True(stored.RememberMe);
+        Assert.Equal(result.ExpiresAt, stored.SessionExpiresAt);
+        Assert.Equal(result.ExpiresAt, stored.ExpiresAt);
+    }
+
+    [Fact]
+    public async Task LoginAsync_WithRememberMeFalse_Issues7DayStandardSession()
+    {
+        _userManagerMock.Setup(m => m.FindByEmailAsync(_testUser.Email!))
+            .ReturnsAsync(_testUser);
+        _userManagerMock.Setup(m => m.CheckPasswordAsync(_testUser, "abc123"))
+            .ReturnsAsync(true);
+        _userManagerMock.Setup(m => m.ResetAccessFailedCountAsync(_testUser))
+            .ReturnsAsync(IdentityResult.Success);
+
+        var before = DateTime.UtcNow;
+        var result = await _authService.LoginAsync(new LoginRequestDto(_testUser.Email!, "abc123", RememberMe: false));
+        var after = DateTime.UtcNow;
+
+        Assert.False(result.RememberMe);
+        Assert.InRange(result.ExpiresAt, before.AddDays(7).AddSeconds(-2), after.AddDays(7).AddSeconds(2));
+
+        var stored = await _context.RefreshTokens.FirstAsync(rt => rt.Token == result.RefreshToken);
+        Assert.False(stored.RememberMe);
+        Assert.Equal(result.ExpiresAt, stored.SessionExpiresAt);
+    }
+
+    [Fact]
+    public async Task RefreshAsync_RememberMeSession_Preserves30DayDeadlineAcrossRotations()
+    {
+        var originalDeadline = DateTime.UtcNow.AddDays(24);
+        var token = new RefreshToken
+        {
+            Token = "remember-me-token-1",
+            UserId = _testUser.Id,
+            ExpiresAt = originalDeadline,
+            SessionExpiresAt = originalDeadline,
+            RememberMe = true,
+            IsUsed = false,
+            IsRevoked = false
+        };
+        _context.RefreshTokens.Add(token);
+        await _context.SaveChangesAsync();
+
+        var rotated = await _authService.RefreshAsync("remember-me-token-1");
+
+        Assert.True(rotated.RememberMe);
+        Assert.Equal(originalDeadline, rotated.ExpiresAt);
+
+        var nextInDb = await _context.RefreshTokens.FirstAsync(rt => rt.Token == rotated.RefreshToken);
+        Assert.True(nextInDb.RememberMe);
+        Assert.Equal(originalDeadline, nextInDb.SessionExpiresAt);
+        Assert.Equal(originalDeadline, nextInDb.ExpiresAt);
+    }
+
+    [Fact]
+    public async Task RefreshAsync_Expired30DaySession_ThrowsException()
+    {
+        var expiredToken = new RefreshToken
+        {
+            Token = "expired-remember-me-token",
+            UserId = _testUser.Id,
+            ExpiresAt = DateTime.UtcNow.AddDays(1),
+            SessionExpiresAt = DateTime.UtcNow.AddSeconds(-5),
+            RememberMe = true,
+            IsUsed = false,
+            IsRevoked = false
+        };
+        _context.RefreshTokens.Add(expiredToken);
+        await _context.SaveChangesAsync();
+
+        var ex = await Assert.ThrowsAsync<InvalidOperationException>(() =>
+            _authService.RefreshAsync("expired-remember-me-token"));
+
+        Assert.Equal("Refresh token expired or revoked.", ex.Message);
+    }
+
+    [Theory]
+    [InlineData("123456", true)]
+    [InlineData("abcdef", true)]
+    [InlineData("abc123", true)]
+    [InlineData("ABCDEF", true)]
+    [InlineData("12345", false)]
+    [InlineData("abc12", false)]
+    public async Task PasswordPolicyAndDtos_Accept6CharSimplePasswordsAndRejectShorter(string password, bool shouldPass)
+    {
+        var identityOptions = new IdentityOptions();
+        identityOptions.Password.RequiredLength = 6;
+        identityOptions.Password.RequireLowercase = false;
+        identityOptions.Password.RequireUppercase = false;
+        identityOptions.Password.RequireDigit = false;
+        identityOptions.Password.RequireNonAlphanumeric = false;
+        identityOptions.Password.RequiredUniqueChars = 1;
+
+        var configuredUserManager = new UserManager<AppUser>(
+            new Mock<IUserStore<AppUser>>().Object,
+            Options.Create(identityOptions),
+            new PasswordHasher<AppUser>(),
+            Array.Empty<IUserValidator<AppUser>>(),
+            new[] { new PasswordValidator<AppUser>() },
+            new UpperInvariantLookupNormalizer(),
+            new IdentityErrorDescriber(),
+            null!,
+            null!);
+
+        var validator = new PasswordValidator<AppUser>();
+        var identityResult = await validator.ValidateAsync(configuredUserManager, _testUser, password);
+        Assert.Equal(shouldPass, identityResult.Succeeded);
+
+        var registerDto = new RegisterRequestDto("user@acme.com", password, "Test", "User", "Staff");
+        var changeDto = new ChangePasswordDto { CurrentPassword = "oldpassword", NewPassword = password };
+        var resetDto = new ResetPasswordRequestDto { Token = "tok", Email = "user@acme.com", NewPassword = password };
+        var createUserDto = new CreateUserDto { Email = "user@acme.com", Password = password };
+
+        Assert.Equal(shouldPass, Validator.TryValidateObject(registerDto, new ValidationContext(registerDto), null, validateAllProperties: true));
+        Assert.Equal(shouldPass, Validator.TryValidateObject(changeDto, new ValidationContext(changeDto), null, validateAllProperties: true));
+        Assert.Equal(shouldPass, Validator.TryValidateObject(resetDto, new ValidationContext(resetDto), null, validateAllProperties: true));
+        Assert.Equal(shouldPass, Validator.TryValidateObject(createUserDto, new ValidationContext(createUserDto), null, validateAllProperties: true));
     }
 }

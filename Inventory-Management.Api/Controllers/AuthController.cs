@@ -79,11 +79,11 @@ public class AuthController : ControllerBase
     {
         try
         {
-            var (accessToken, refreshToken) = await _authService.LoginAsync(request);
+            var (accessToken, refreshToken, expiresAt, rememberMe) = await _authService.LoginAsync(request);
 
-            SetRefreshTokenCookie(refreshToken);
+            SetRefreshTokenCookie(refreshToken, expiresAt);
 
-            return Ok(new { message = "Login successful.", accessToken, refreshToken });
+            return Ok(new { message = "Login successful.", accessToken, refreshToken, expiresAt, rememberMe });
         }
         catch (InvalidOperationException ex) when (ex.Message.Contains("locked"))
         {
@@ -121,11 +121,11 @@ public class AuthController : ControllerBase
                 return Unauthorized(new { message = "Refresh token is missing." });
             }
 
-            var (accessToken, refreshToken) = await _authService.RefreshAsync(tokenToRefresh);
+            var (accessToken, refreshToken, expiresAt, rememberMe) = await _authService.RefreshAsync(tokenToRefresh);
 
-            SetRefreshTokenCookie(refreshToken);
+            SetRefreshTokenCookie(refreshToken, expiresAt);
 
-            return Ok(new { accessToken, refreshToken });
+            return Ok(new { accessToken, refreshToken, expiresAt, rememberMe });
         }
         catch (InvalidOperationException ex) when (ex.Message.Contains("theft"))
         {
@@ -146,16 +146,17 @@ public class AuthController : ControllerBase
         }
     }
 
-    private void SetRefreshTokenCookie(string refreshToken)
+    private void SetRefreshTokenCookie(string refreshToken, DateTime expiresAt)
     {
         var isHttps = Request.IsHttps;
+        var utcExpiry = expiresAt.Kind == DateTimeKind.Utc ? expiresAt : expiresAt.ToUniversalTime();
         Response.Cookies.Append("ims_refresh", refreshToken, new CookieOptions
         {
             HttpOnly = true,
             Secure = isHttps || !_env.IsDevelopment(),
             SameSite = (isHttps || !_env.IsDevelopment()) ? SameSiteMode.None : SameSiteMode.Lax,
             Path = "/",
-            Expires = DateTimeOffset.UtcNow.AddDays(7)
+            Expires = new DateTimeOffset(utcExpiry)
         });
     }
 
