@@ -1,3 +1,4 @@
+using Inventory_Management.Application.DTOs.Common;
 using Inventory_Management.Application.DTOs.Notification;
 using Inventory_Management.Application.Interfaces.Repositories;
 using Inventory_Management.Application.Interfaces.Services;
@@ -34,6 +35,7 @@ public class NotificationService : INotificationService
 
     public async Task SendToUserAsync(string userId, NotificationDto dto, CancellationToken cancellationToken = default)
     {
+        var createdAt = DateTime.UtcNow;
         var notification = new Notification
         {
             Id = Guid.NewGuid(),
@@ -45,7 +47,7 @@ public class NotificationService : INotificationService
             RelatedEntityId = dto.RelatedEntityId,
             RelatedEntityType = dto.RelatedEntityType,
             ActionUrl = dto.Link,
-            CreatedAt = DateTime.UtcNow
+            CreatedAt = createdAt
         };
 
         await _notificationRepository.AddAsync(notification);
@@ -53,7 +55,8 @@ public class NotificationService : INotificationService
 
         dto.Id = notification.Id;
         dto.TenantId = notification.TenantId ?? _currentTenant?.TenantId ?? dto.TenantId;
-        dto.Timestamp = notification.CreatedAt;
+        dto.UserId = notification.UserId;
+        dto.Timestamp = DateTime.SpecifyKind(notification.CreatedAt, DateTimeKind.Utc);
         dto.Read = false;
 
         // Send via SignalR (online users)
@@ -91,10 +94,63 @@ public class NotificationService : INotificationService
             .AsNoTracking()
             .Where(n => n.UserId == userId)
             .OrderByDescending(n => n.CreatedAt)
+            .ThenByDescending(n => n.Id)
             .Take(50) // Limit for performance
             .ToListAsync(cancellationToken);
 
         return notifications.Select(MapToDto);
+    }
+
+    public async Task<PagedResponse<NotificationDto>> GetUserNotificationsPagedAsync(
+        string userId,
+        int page = 1,
+        int pageSize = 20,
+        bool? read = null,
+        string? type = null,
+        string? search = null,
+        CancellationToken cancellationToken = default)
+    {
+        var safePage = Math.Max(1, page);
+        var safePageSize = Math.Clamp(pageSize <= 0 ? 20 : pageSize, 1, 100);
+
+        var query = _notificationRepository.Query()
+            .AsNoTracking()
+            .Where(n => n.UserId == userId);
+
+        if (read.HasValue)
+        {
+            query = query.Where(n => n.IsRead == read.Value);
+        }
+
+        if (!string.IsNullOrWhiteSpace(type))
+        {
+            var normalizedType = type.Trim().ToLower();
+            query = query.Where(n => n.Type.ToLower() == normalizedType);
+        }
+
+        if (!string.IsNullOrWhiteSpace(search))
+        {
+            var term = search.Trim().ToLower();
+            query = query.Where(n =>
+                n.Title.ToLower().Contains(term) ||
+                n.Message.ToLower().Contains(term));
+        }
+
+        var totalCount = await query.CountAsync(cancellationToken);
+        var notifications = await query
+            .OrderByDescending(n => n.CreatedAt)
+            .ThenByDescending(n => n.Id)
+            .Skip((safePage - 1) * safePageSize)
+            .Take(safePageSize)
+            .ToListAsync(cancellationToken);
+
+        return new PagedResponse<NotificationDto>
+        {
+            Items = notifications.Select(MapToDto).ToList(),
+            TotalCount = totalCount,
+            Page = safePage,
+            PageSize = safePageSize
+        };
     }
 
     public async Task<int> GetUnreadCountAsync(string userId, CancellationToken cancellationToken = default)
@@ -149,6 +205,7 @@ public class NotificationService : INotificationService
     {
         Id = n.Id,
         TenantId = n.TenantId,
+        UserId = n.UserId,
         Title = n.Title,
         Message = n.Message,
         Type = n.Type,
@@ -157,7 +214,7 @@ public class NotificationService : INotificationService
         RelatedEntityType = n.RelatedEntityType,
         Link = n.ActionUrl,
         Icon = GetIconForType(n.Type),
-        Timestamp = n.CreatedAt
+        Timestamp = DateTime.SpecifyKind(n.CreatedAt, DateTimeKind.Utc)
     };
 
     private static string GetIconForType(string type) => type.ToLower() switch
@@ -165,6 +222,7 @@ public class NotificationService : INotificationService
         "warning" => "warning",
         "lowstock" => "warning",
         "outofstock" => "error",
+        "danger" => "error",
         "info" => "info",
         "success" => "check_circle",
         "newsale" => "shopping_cart",

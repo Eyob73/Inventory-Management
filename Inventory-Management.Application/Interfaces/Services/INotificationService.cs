@@ -1,3 +1,4 @@
+using Inventory_Management.Application.DTOs.Common;
 using Inventory_Management.Application.DTOs.Notification;
 
 namespace Inventory_Management.Application.Interfaces.Services;
@@ -8,6 +9,14 @@ public interface INotificationService
     Task SendToRolesAsync(IEnumerable<string> roles, NotificationDto notification, CancellationToken cancellationToken = default);
     
     Task<IEnumerable<NotificationDto>> GetUserNotificationsAsync(string userId, CancellationToken cancellationToken = default);
+    Task<PagedResponse<NotificationDto>> GetUserNotificationsPagedAsync(
+        string userId,
+        int page = 1,
+        int pageSize = 20,
+        bool? read = null,
+        string? type = null,
+        string? search = null,
+        CancellationToken cancellationToken = default);
     Task<int> GetUnreadCountAsync(string userId, CancellationToken cancellationToken = default);
     Task MarkAsReadAsync(string userId, Guid notificationId, CancellationToken cancellationToken = default);
     Task MarkAllAsReadAsync(string userId, CancellationToken cancellationToken = default);

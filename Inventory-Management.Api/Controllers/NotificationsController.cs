@@ -1,3 +1,4 @@
+using Inventory_Management.Application.DTOs.Common;
 using Inventory_Management.Application.DTOs.Notification;
 using Inventory_Management.Application.Interfaces.Services;
 using Microsoft.AspNetCore.Authorization;
@@ -29,6 +30,28 @@ public class NotificationsController : ControllerBase
     {
         var notifications = await _notificationService.GetUserNotificationsAsync(GetUserId(), cancellationToken);
         return Ok(notifications);
+    }
+
+    [HttpGet("paged")]
+    public async Task<ActionResult<PagedResponse<NotificationDto>>> GetPagedNotifications(
+        [FromQuery] int page = 1,
+        [FromQuery] int? pageIndex = null,
+        [FromQuery] int pageSize = 20,
+        [FromQuery] bool? read = null,
+        [FromQuery] string? type = null,
+        [FromQuery] string? search = null,
+        CancellationToken cancellationToken = default)
+    {
+        var effectivePage = pageIndex ?? page;
+        var result = await _notificationService.GetUserNotificationsPagedAsync(
+            GetUserId(),
+            effectivePage,
+            pageSize,
+            read,
+            type,
+            search,
+            cancellationToken);
+        return Ok(result);
     }
 
     [HttpGet("unread-count")]
