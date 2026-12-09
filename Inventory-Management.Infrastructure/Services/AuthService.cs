@@ -1,5 +1,7 @@
 using System.Linq;
+using Inventory_Management.Application.Common;
 using Inventory_Management.Application.DTOs.Auth;
+using Inventory_Management.Application.DTOs.Notification;
 using Inventory_Management.Application.Interfaces.Services;
 using Inventory_Management.Domain.Entities;
 using Inventory_Management.Infrastructure.Persistence.Data;
@@ -15,19 +17,25 @@ public class AuthService : IAuthService
     private readonly AppDbContext _context;
     private readonly TokenService _tokenService;
     private readonly IEmailService _emailService;
+    private readonly INotificationService? _notificationService;
+    private readonly IBackgroundTaskQueue? _taskQueue;
 
     public AuthService(
         UserManager<AppUser> userManager,
         RoleManager<IdentityRole> roleManager,
         AppDbContext context,
         TokenService tokenService,
-        IEmailService emailService)
+        IEmailService emailService,
+        INotificationService? notificationService = null,
+        IBackgroundTaskQueue? taskQueue = null)
     {
         _userManager = userManager;
         _roleManager = roleManager;
         _context = context;
         _tokenService = tokenService;
         _emailService = emailService;
+        _notificationService = notificationService;
+        _taskQueue = taskQueue;
     }
 
     public async Task<(bool Success, IEnumerable<string>? Errors, bool AlreadyExists)> RegisterAsync(RegisterRequestDto request)
@@ -71,6 +79,24 @@ public class AuthService : IAuthService
         if (!validPassword)
         {
             await _userManager.AccessFailedAsync(user);
+            if (user.TenantId.HasValue && await _userManager.IsLockedOutAsync(user))
+            {
+                await NotificationDispatchHelper.TryQueueRolesNotificationAsync(
+                    _taskQueue,
+                    _notificationService,
+                    user.TenantId,
+                    new[] { "Admin" },
+                    new NotificationDto
+                    {
+                        TenantId = user.TenantId,
+                        Title = "Account Locked",
+                        Message = $"Account for {user.Email} was temporarily locked after repeated failed login attempts.",
+                        Type = "danger",
+                        Icon = "error",
+                        RelatedEntityType = "Account",
+                        Link = "/users"
+                    });
+            }
             throw new InvalidOperationException("Invalid credentials.");
         }
 
@@ -347,6 +373,22 @@ public class AuthService : IAuthService
             t.IsRevoked = true;
         }
         await _context.SaveChangesAsync();
+
+        await NotificationDispatchHelper.TryQueueUserNotificationAsync(
+            _taskQueue,
+            _notificationService,
+            user.TenantId,
+            user.Id,
+            new NotificationDto
+            {
+                TenantId = user.TenantId,
+                Title = "Password Updated",
+                Message = "Your account password was reset successfully.",
+                Type = "info",
+                Icon = "manage_accounts",
+                RelatedEntityType = "Account",
+                Link = "/profile"
+            });
 
         return (true, null);
     }

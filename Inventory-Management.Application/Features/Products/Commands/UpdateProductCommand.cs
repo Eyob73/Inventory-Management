@@ -1,3 +1,5 @@
+using Inventory_Management.Application.Common;
+using Inventory_Management.Application.DTOs.Notification;
 using Inventory_Management.Application.DTOs.Product;
 using Inventory_Management.Application.Interfaces.Repositories;
 using Inventory_Management.Application.Interfaces.Services;
@@ -17,6 +19,9 @@ public class UpdateProductCommandHandler : IRequestHandler<UpdateProductCommand,
     private readonly IGenericRepository<Supplier>? _supplierRepository;
     private readonly IUnitOfWork _unitOfWork;
     private readonly IFileStorageService _fileStorageService;
+    private readonly INotificationService? _notificationService;
+    private readonly IBackgroundTaskQueue? _taskQueue;
+    private readonly ICurrentTenant? _currentTenant;
 
     public UpdateProductCommandHandler(
         IGenericRepository<Product> productRepository,
@@ -24,7 +29,10 @@ public class UpdateProductCommandHandler : IRequestHandler<UpdateProductCommand,
         IUnitOfWork unitOfWork,
         IFileStorageService fileStorageService,
         IGenericRepository<Category>? categoryRepository = null,
-        IGenericRepository<Supplier>? supplierRepository = null)
+        IGenericRepository<Supplier>? supplierRepository = null,
+        INotificationService? notificationService = null,
+        IBackgroundTaskQueue? taskQueue = null,
+        ICurrentTenant? currentTenant = null)
     {
         _productRepository = productRepository;
         _bottleTypeRepository = bottleTypeRepository;
@@ -32,6 +40,9 @@ public class UpdateProductCommandHandler : IRequestHandler<UpdateProductCommand,
         _fileStorageService = fileStorageService;
         _categoryRepository = categoryRepository;
         _supplierRepository = supplierRepository;
+        _notificationService = notificationService;
+        _taskQueue = taskQueue;
+        _currentTenant = currentTenant;
     }
 
     public async Task<ProductDto> Handle(UpdateProductCommand command, CancellationToken cancellationToken)
@@ -91,6 +102,7 @@ public class UpdateProductCommandHandler : IRequestHandler<UpdateProductCommand,
             depositAmount = bt.DepositAmount;
         }
 
+        var previousMinStock = product.MinimumStock;
         product.Name = dto.Name;
         product.SKU = sku;
         product.Barcode = barcode;
@@ -108,6 +120,44 @@ public class UpdateProductCommandHandler : IRequestHandler<UpdateProductCommand,
 
         await _productRepository.UpdateAsync(product);
         await _unitOfWork.SaveChangesAsync(cancellationToken);
+
+        var tenantId = _currentTenant?.TenantId ?? product.TenantId;
+        await NotificationDispatchHelper.TryQueueRolesNotificationAsync(
+            _taskQueue,
+            _notificationService,
+            tenantId,
+            new[] { "Admin", "Manager" },
+            new NotificationDto
+            {
+                Title = "Inventory Updated",
+                Message = $"Product '{product.Name}' (SKU: {product.SKU}) details were updated.",
+                Type = "info",
+                Icon = "inventory_2",
+                RelatedEntityId = product.Id,
+                RelatedEntityType = "Product",
+                Link = $"/products/{product.Id}"
+            },
+            cancellationToken: cancellationToken);
+
+        if (product.MinimumStock > previousMinStock && product.QuantityInStock > 0 && product.QuantityInStock <= product.MinimumStock)
+        {
+            await NotificationDispatchHelper.TryQueueRolesNotificationAsync(
+                _taskQueue,
+                _notificationService,
+                tenantId,
+                new[] { "Admin", "Manager" },
+                new NotificationDto
+                {
+                    Title = "Low Stock Alert",
+                    Message = $"{product.Name} is below updated minimum stock ({product.QuantityInStock}/{product.MinimumStock}).",
+                    Type = "warning",
+                    Icon = "warning_amber",
+                    RelatedEntityId = product.Id,
+                    RelatedEntityType = "Product",
+                    Link = $"/products/{product.Id}"
+                },
+                cancellationToken: cancellationToken);
+        }
 
         return new ProductDto
         {

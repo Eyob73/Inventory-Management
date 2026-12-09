@@ -1,6 +1,7 @@
 using Inventory_Management.Application.Common;
 using Inventory_Management.Application.DTOs.Common;
 using Inventory_Management.Application.DTOs.Inventory;
+using Inventory_Management.Application.DTOs.Notification;
 using Inventory_Management.Application.Interfaces.Repositories;
 using Inventory_Management.Application.Interfaces.Services;
 using Inventory_Management.Domain.Entities;
@@ -220,43 +221,77 @@ public class InventoryService : IInventoryService
 
         if (becameOutOfStock)
         {
-            var notificationDto = new Inventory_Management.Application.DTOs.Notification.NotificationDto
-            {
-                Title = "Out of Stock",
-                Message = $"{product.Name} is currently out of stock.",
-                Type = "danger",
-                Icon = "error_outline",
-                RelatedEntityId = product.Id,
-                RelatedEntityType = "Product",
-                Link = $"/products/{product.Id}"
-            };
-
-            var tenantId = _currentTenant?.TenantId;
-            await _taskQueue.QueueBackgroundWorkItemAsync(tenantId, async (sp, ct) =>
-            {
-                var ns = sp.GetRequiredService<INotificationService>();
-                await ns.SendToRolesAsync(new[] { "Admin", "Manager" }, notificationDto, ct);
-            });
+            await NotificationDispatchHelper.TryQueueRolesNotificationAsync(
+                _taskQueue,
+                _notificationService,
+                _currentTenant?.TenantId,
+                new[] { "Admin", "Manager" },
+                new NotificationDto
+                {
+                    Title = "Out of Stock",
+                    Message = $"{product.Name} is currently out of stock.",
+                    Type = "danger",
+                    Icon = "error_outline",
+                    RelatedEntityId = product.Id,
+                    RelatedEntityType = "Product",
+                    Link = $"/products/{product.Id}"
+                });
         }
         else if (becameLowStock)
         {
-            var notificationDto = new Inventory_Management.Application.DTOs.Notification.NotificationDto
-            {
-                Title = "Low Stock Alert",
-                Message = $"{product.Name} is running low. Current stock: {next}.",
-                Type = "warning",
-                Icon = "warning_amber",
-                RelatedEntityId = product.Id,
-                RelatedEntityType = "Product",
-                Link = $"/products/{product.Id}"
-            };
+            await NotificationDispatchHelper.TryQueueRolesNotificationAsync(
+                _taskQueue,
+                _notificationService,
+                _currentTenant?.TenantId,
+                new[] { "Admin", "Manager" },
+                new NotificationDto
+                {
+                    Title = "Low Stock Alert",
+                    Message = $"{product.Name} is running low. Current stock: {next}.",
+                    Type = "warning",
+                    Icon = "warning_amber",
+                    RelatedEntityId = product.Id,
+                    RelatedEntityType = "Product",
+                    Link = $"/products/{product.Id}"
+                });
+        }
+        else if (previous <= threshold && next > threshold)
+        {
+            await NotificationDispatchHelper.TryQueueRolesNotificationAsync(
+                _taskQueue,
+                _notificationService,
+                _currentTenant?.TenantId,
+                new[] { "Admin", "Manager" },
+                new NotificationDto
+                {
+                    Title = "Inventory Updated",
+                    Message = $"{product.Name} stock replenished to {next} unit(s).",
+                    Type = "info",
+                    Icon = "inventory_2",
+                    RelatedEntityId = product.Id,
+                    RelatedEntityType = "Product",
+                    Link = $"/products/{product.Id}"
+                });
+        }
 
-            var tenantId = _currentTenant?.TenantId;
-            await _taskQueue.QueueBackgroundWorkItemAsync(tenantId, async (sp, ct) =>
-            {
-                var ns = sp.GetRequiredService<INotificationService>();
-                await ns.SendToRolesAsync(new[] { "Admin", "Manager" }, notificationDto, ct);
-            });
+        if (type == InventoryTransactionType.Adjustment && !becameOutOfStock && !becameLowStock)
+        {
+            var signedDelta = delta > 0 ? $"+{delta}" : delta.ToString();
+            await NotificationDispatchHelper.TryQueueRolesNotificationAsync(
+                _taskQueue,
+                _notificationService,
+                _currentTenant?.TenantId,
+                new[] { "Admin", "Manager" },
+                new NotificationDto
+                {
+                    Title = "Stock Adjusted",
+                    Message = $"{product.Name} stock adjusted by {signedDelta} (new stock: {next}).",
+                    Type = "info",
+                    Icon = "inventory_2",
+                    RelatedEntityId = product.Id,
+                    RelatedEntityType = "Product",
+                    Link = $"/products/{product.Id}"
+                });
         }
     }
 

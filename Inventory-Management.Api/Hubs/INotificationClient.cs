@@ -5,4 +5,7 @@ namespace Inventory_Management.Api.Hubs;
 public interface INotificationClient
 {
     Task ReceiveNotification(NotificationDto notification);
+    Task NotificationRead(Guid notificationId);
+    Task AllNotificationsRead();
+    Task NotificationDeleted(Guid notificationId);
 }

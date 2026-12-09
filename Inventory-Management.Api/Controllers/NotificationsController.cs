@@ -21,7 +21,7 @@ public class NotificationsController : ControllerBase
 
     private string GetUserId()
     {
-        return User.FindFirstValue(ClaimTypes.NameIdentifier) 
+        return User.FindFirstValue(ClaimTypes.NameIdentifier)
             ?? throw new UnauthorizedAccessException("User ID not found in claims.");
     }
 
@@ -29,6 +29,20 @@ public class NotificationsController : ControllerBase
     public async Task<ActionResult<IEnumerable<NotificationDto>>> GetNotifications(CancellationToken cancellationToken)
     {
         var notifications = await _notificationService.GetUserNotificationsAsync(GetUserId(), cancellationToken);
+        return Ok(notifications);
+    }
+
+    [HttpGet("since")]
+    public async Task<ActionResult<IEnumerable<NotificationDto>>> GetNotificationsSince(
+        [FromQuery] DateTime after,
+        [FromQuery] int limit = 100,
+        CancellationToken cancellationToken = default)
+    {
+        var notifications = await _notificationService.GetUserNotificationsSinceAsync(
+            GetUserId(),
+            after,
+            limit,
+            cancellationToken);
         return Ok(notifications);
     }
 
@@ -40,6 +54,7 @@ public class NotificationsController : ControllerBase
         [FromQuery] bool? read = null,
         [FromQuery] string? type = null,
         [FromQuery] string? search = null,
+        [FromQuery] DateTime? since = null,
         CancellationToken cancellationToken = default)
     {
         var effectivePage = pageIndex ?? page;
@@ -50,6 +65,7 @@ public class NotificationsController : ControllerBase
             read,
             type,
             search,
+            since,
             cancellationToken);
         return Ok(result);
     }
@@ -80,5 +96,33 @@ public class NotificationsController : ControllerBase
     {
         await _notificationService.DeleteAsync(GetUserId(), id, cancellationToken);
         return NoContent();
+    }
+
+    [HttpPost("announcements")]
+    [Authorize(Roles = "Admin,SystemAdmin")]
+    public async Task<ActionResult<object>> SendAnnouncement(
+        [FromBody] CreateAnnouncementDto dto,
+        CancellationToken cancellationToken = default)
+    {
+        try
+        {
+            var isSystemAdmin = User.IsInRole("SystemAdmin");
+            Guid? claimTenantId = Guid.TryParse(User.FindFirst("TenantId")?.Value, out var tid) ? tid : null;
+            var sentCount = await _notificationService.SendAnnouncementAsync(
+                GetUserId(),
+                isSystemAdmin,
+                isSystemAdmin ? dto.TenantId : claimTenantId,
+                dto,
+                cancellationToken);
+            return Ok(new { sentCount });
+        }
+        catch (ArgumentException ex)
+        {
+            return BadRequest(new { detail = ex.Message });
+        }
+        catch (UnauthorizedAccessException ex)
+        {
+            return StatusCode(StatusCodes.Status403Forbidden, new { detail = ex.Message });
+        }
     }
 }
