@@ -111,11 +111,13 @@ builder.Services.AddHostedService<Inventory_Management.Api.Services.BackgroundWo
 
 builder.Services.AddIdentityCore<AppUser>(options =>
 {
-    // Enterprise Password Policy
-    options.Password.RequiredLength = 12;
-    options.Password.RequireUppercase = true;
-    options.Password.RequireDigit = true;
-    options.Password.RequireNonAlphanumeric = true;
+    // Flexible Password Policy: minimum 6 characters, any letters/numbers/characters allowed
+    options.Password.RequiredLength = 6;
+    options.Password.RequireLowercase = false;
+    options.Password.RequireUppercase = false;
+    options.Password.RequireDigit = false;
+    options.Password.RequireNonAlphanumeric = false;
+    options.Password.RequiredUniqueChars = 1;
     // Brute-Force Lockout Protection
     options.Lockout.MaxFailedAccessAttempts = 5;
     options.Lockout.DefaultLockoutTimeSpan = TimeSpan.FromMinutes(15);

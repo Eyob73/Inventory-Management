@@ -9,7 +9,7 @@ public class CreateUserDto
 
     public string? UserName { get; set; }
 
-    [Required]
+    [Required, MinLength(6)]
     public string Password { get; set; } = string.Empty;
 
     public string FirstName { get; set; } = string.Empty;
