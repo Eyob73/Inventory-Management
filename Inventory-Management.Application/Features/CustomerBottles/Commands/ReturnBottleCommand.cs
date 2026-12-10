@@ -1,5 +1,8 @@
-using Inventory_Management.Domain.Entities;
+using Inventory_Management.Application.Common;
+using Inventory_Management.Application.DTOs.Notification;
 using Inventory_Management.Application.Interfaces.Repositories;
+using Inventory_Management.Application.Interfaces.Services;
+using Inventory_Management.Domain.Entities;
 using MediatR;
 using Microsoft.EntityFrameworkCore;
 
@@ -20,13 +23,26 @@ public class ReturnBottleCommandHandler : IRequestHandler<ReturnBottleCommand, b
     private readonly IGenericRepository<Inventory_Management.Domain.Entities.BottleInventory> _invRepo;
     private readonly IGenericRepository<BottleTransaction> _txRepo;
     private readonly IUnitOfWork _unitOfWork;
+    private readonly INotificationService? _notificationService;
+    private readonly IBackgroundTaskQueue? _taskQueue;
+    private readonly ICurrentTenant? _currentTenant;
 
-    public ReturnBottleCommandHandler(IGenericRepository<CustomerBottleBalance> balRepo, IGenericRepository<Inventory_Management.Domain.Entities.BottleInventory> invRepo, IGenericRepository<BottleTransaction> txRepo, IUnitOfWork unitOfWork)
+    public ReturnBottleCommandHandler(
+        IGenericRepository<CustomerBottleBalance> balRepo,
+        IGenericRepository<Inventory_Management.Domain.Entities.BottleInventory> invRepo,
+        IGenericRepository<BottleTransaction> txRepo,
+        IUnitOfWork unitOfWork,
+        INotificationService? notificationService = null,
+        IBackgroundTaskQueue? taskQueue = null,
+        ICurrentTenant? currentTenant = null)
     {
         _balRepo = balRepo;
         _invRepo = invRepo;
         _txRepo = txRepo;
         _unitOfWork = unitOfWork;
+        _notificationService = notificationService;
+        _taskQueue = taskQueue;
+        _currentTenant = currentTenant;
     }
 
     public async Task<bool> Handle(ReturnBottleCommand request, CancellationToken cancellationToken)
@@ -63,6 +79,25 @@ public class ReturnBottleCommandHandler : IRequestHandler<ReturnBottleCommand, b
         });
 
         await _unitOfWork.SaveChangesAsync(cancellationToken);
+
+        var tenantId = _currentTenant?.TenantId ?? balance.TenantId;
+        await NotificationDispatchHelper.TryQueueRolesNotificationAsync(
+            _taskQueue,
+            _notificationService,
+            tenantId,
+            new[] { "Admin", "Manager" },
+            new NotificationDto
+            {
+                Title = "Bottle Return Processed",
+                Message = $"Returned {request.Quantity} bottle(s) (refund {request.RefundAmount:N2} ETB). Remaining customer balance: {balance.Balance}.",
+                Type = "success",
+                Icon = "liquor",
+                RelatedEntityId = request.CustomerId,
+                RelatedEntityType = request.CustomerId.HasValue ? "Customer" : "BottleTransaction",
+                Link = request.CustomerId.HasValue ? $"/customers/{request.CustomerId}" : "/bottles/transactions"
+            },
+            cancellationToken: cancellationToken);
+
         return true;
     }
 }

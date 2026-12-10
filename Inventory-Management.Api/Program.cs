@@ -103,7 +103,13 @@ builder.Services.AddHttpClient<IChekiVerificationService, ChekiVerificationServi
 builder.Services.AddScoped<IPaymentDestinationService, PaymentDestinationService>();
 builder.Services.AddScoped<IPaymentVerificationService, PaymentVerificationService>();
 
-builder.Services.AddSignalR();
+builder.Services.AddSingleton<Inventory_Management.Api.Services.INotificationConnectionTracker, Inventory_Management.Api.Services.NotificationConnectionTracker>();
+builder.Services.AddSignalR(options =>
+{
+    options.EnableDetailedErrors = builder.Environment.IsDevelopment();
+    options.KeepAliveInterval = TimeSpan.FromSeconds(15);
+    options.ClientTimeoutInterval = TimeSpan.FromSeconds(30);
+});
 
 // Background Queuing
 builder.Services.AddSingleton<IBackgroundTaskQueue, Inventory_Management.Infrastructure.Services.BackgroundTaskQueue>();
@@ -152,11 +158,12 @@ builder.Services.AddAuthentication(options =>
         {
             var accessToken = context.Request.Query["access_token"];
             var path = context.HttpContext.Request.Path;
-            if (!string.IsNullOrEmpty(accessToken) && path.StartsWithSegments("/hubs/notifications"))
+            if (!string.IsNullOrEmpty(accessToken) && path.StartsWithSegments("/hubs"))
             {
                 context.Token = accessToken;
             }
-            else if (context.Request.Cookies.TryGetValue("ims_auth", out var token))
+            else if (!context.Request.Headers.ContainsKey("Authorization") &&
+                     context.Request.Cookies.TryGetValue("ims_auth", out var token))
             {
                 context.Token = token;
             }

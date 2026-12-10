@@ -1,4 +1,6 @@
+using Inventory_Management.Application.Common;
 using Inventory_Management.Application.DTOs.Common;
+using Inventory_Management.Application.DTOs.Notification;
 using Inventory_Management.Application.DTOs.Sale;
 using Inventory_Management.Application.DTOs.SaleItem;
 using Inventory_Management.Application.Interfaces.Repositories;
@@ -231,23 +233,59 @@ public class SaleService : ISaleService
 
         if (created != null)
         {
-            var notificationDto = new Inventory_Management.Application.DTOs.Notification.NotificationDto
-            {
-                Title = "Sale Completed",
-                Message = $"Sale {created.SaleNumber} was completed successfully.",
-                Type = "info",
-                Icon = "receipt",
-                RelatedEntityId = created.Id,
-                RelatedEntityType = "Sale",
-                Link = $"/sales-history/{created.Id}"
-            };
-
             var tenantId = _currentTenant?.TenantId;
-            await _taskQueue.QueueBackgroundWorkItemAsync(tenantId, async (sp, ct) =>
+            await NotificationDispatchHelper.TryQueueRolesNotificationAsync(
+                _taskQueue,
+                _notificationService,
+                tenantId,
+                new[] { "Admin", "Manager" },
+                new NotificationDto
+                {
+                    Title = "Sale Completed",
+                    Message = $"Sale {created.SaleNumber} was completed successfully ({created.TotalAmount:N2} ETB).",
+                    Type = "info",
+                    Icon = "receipt",
+                    RelatedEntityId = created.Id,
+                    RelatedEntityType = "Sale",
+                    Link = $"/sales-history/{created.Id}"
+                });
+
+            if (created.IsPaymentVerified)
             {
-                var ns = sp.GetRequiredService<INotificationService>();
-                await ns.SendToRolesAsync(new[] { "Admin", "Manager" }, notificationDto, ct);
-            });
+                await NotificationDispatchHelper.TryQueueRolesNotificationAsync(
+                    _taskQueue,
+                    _notificationService,
+                    tenantId,
+                    new[] { "Admin", "Manager" },
+                    new NotificationDto
+                    {
+                        Title = "Payment Received",
+                        Message = $"Verified {created.PaymentMethod} payment of {created.AmountReceived:N2} ETB received for Sale {created.SaleNumber}.",
+                        Type = "success",
+                        Icon = "payments",
+                        RelatedEntityId = created.Id,
+                        RelatedEntityType = "Sale",
+                        Link = $"/sales-history/{created.Id}"
+                    });
+            }
+            else if (dto.VerificationSkipped)
+            {
+                await NotificationDispatchHelper.TryQueueRolesNotificationAsync(
+                    _taskQueue,
+                    _notificationService,
+                    tenantId,
+                    new[] { "Admin", "Manager" },
+                    new NotificationDto
+                    {
+                        Title = "Payment Verification Skipped",
+                        Message = $"Payment verification was skipped on Sale {created.SaleNumber} by {cashierName ?? "Cashier"}.",
+                        Type = "warning",
+                        Icon = "warning_amber",
+                        RelatedEntityId = created.Id,
+                        RelatedEntityType = "Sale",
+                        Link = $"/sales-history/{created.Id}"
+                    });
+            }
         }
 
         return MapToDto(created!);
@@ -282,6 +320,7 @@ public class SaleService : ISaleService
             throw new UnauthorizedAccessException("Only Administrators and Managers can cancel sales.");
         }
 
+        Sale? cancelledSale = null;
         await _unitOfWork.ExecuteInTransactionAsync(async () =>
         {
             var sale = await _saleRepository.GetWithItemsByIdAsync(id)
@@ -305,7 +344,28 @@ public class SaleService : ISaleService
             sale.Status = "Cancelled";
             await _saleRepository.UpdateAsync(sale);
             await _unitOfWork.SaveChangesAsync();
+            cancelledSale = sale;
         });
+
+        if (cancelledSale != null)
+        {
+            await NotificationDispatchHelper.TryQueueRolesAndUserNotificationAsync(
+                _taskQueue,
+                _notificationService,
+                _currentTenant?.TenantId,
+                new[] { "Admin", "Manager" },
+                cancelledSale.UserId,
+                new NotificationDto
+                {
+                    Title = "Sale Cancelled",
+                    Message = $"Sale {cancelledSale.SaleNumber} was cancelled and stock was restored.",
+                    Type = "danger",
+                    Icon = "cancel",
+                    RelatedEntityId = cancelledSale.Id,
+                    RelatedEntityType = "Sale",
+                    Link = $"/sales-history/{cancelledSale.Id}"
+                });
+        }
     }
 
     private static SaleDto MapToDto(Sale s)

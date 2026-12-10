@@ -1,4 +1,6 @@
+using Inventory_Management.Application.Common;
 using Inventory_Management.Application.DTOs.Common;
+using Inventory_Management.Application.DTOs.Notification;
 using Inventory_Management.Application.DTOs.User;
 using Inventory_Management.Application.Interfaces.Services;
 using Inventory_Management.Domain.Entities;
@@ -12,15 +14,21 @@ public class UserService : IUserService
     private readonly UserManager<AppUser> _userManager;
     private readonly RoleManager<IdentityRole> _roleManager;
     private readonly ICurrentTenant? _currentTenant;
+    private readonly INotificationService? _notificationService;
+    private readonly IBackgroundTaskQueue? _taskQueue;
 
     public UserService(
         UserManager<AppUser> userManager,
         RoleManager<IdentityRole> roleManager,
-        ICurrentTenant? currentTenant = null)
+        ICurrentTenant? currentTenant = null,
+        INotificationService? notificationService = null,
+        IBackgroundTaskQueue? taskQueue = null)
     {
         _userManager = userManager;
         _roleManager = roleManager;
         _currentTenant = currentTenant;
+        _notificationService = notificationService;
+        _taskQueue = taskQueue;
     }
 
     public async Task<IEnumerable<UserDto>> GetAllAsync(CancellationToken cancellationToken = default)
@@ -159,6 +167,25 @@ public class UserService : IUserService
         }
 
         var userDto = await MapToDtoAsync(user);
+        if (user.TenantId.HasValue)
+        {
+            await NotificationDispatchHelper.TryQueueRolesNotificationAsync(
+                _taskQueue,
+                _notificationService,
+                user.TenantId,
+                new[] { "Admin" },
+                new NotificationDto
+                {
+                    TenantId = user.TenantId,
+                    Title = "Account Created",
+                    Message = $"New {dto.Role} account created for {user.FirstName} {user.LastName} ({user.Email}).",
+                    Type = "info",
+                    Icon = "manage_accounts",
+                    RelatedEntityType = "Account",
+                    Link = "/users"
+                },
+                cancellationToken: cancellationToken);
+        }
         return (true, userDto, null);
     }
 
@@ -220,6 +247,24 @@ public class UserService : IUserService
         }
 
         var userDto = await MapToDtoAsync(user);
+        await NotificationDispatchHelper.TryQueueUserNotificationAsync(
+            _taskQueue,
+            _notificationService,
+            user.TenantId,
+            user.Id,
+            new NotificationDto
+            {
+                TenantId = user.TenantId,
+                Title = "Account Updated",
+                Message = !string.IsNullOrWhiteSpace(dto.Role)
+                    ? $"Your account details and role ({dto.Role}) were updated by an administrator."
+                    : "Your account profile details were updated by an administrator.",
+                Type = "info",
+                Icon = "manage_accounts",
+                RelatedEntityType = "Account",
+                Link = "/profile"
+            },
+            cancellationToken: cancellationToken);
         return (true, userDto, null);
     }
 
@@ -286,7 +331,48 @@ public class UserService : IUserService
             return (false, isCurrentlyLocked, result.Errors.Select(e => e.Description));
         }
 
-        return (true, !isCurrentlyLocked, null);
+        var nowLocked = !isCurrentlyLocked;
+        if (user.TenantId.HasValue)
+        {
+            await NotificationDispatchHelper.TryQueueRolesNotificationAsync(
+                _taskQueue,
+                _notificationService,
+                user.TenantId,
+                new[] { "Admin" },
+                new NotificationDto
+                {
+                    TenantId = user.TenantId,
+                    Title = "Account Status Changed",
+                    Message = $"Account for {user.FirstName} {user.LastName} ({user.Email}) was {(nowLocked ? "locked" : "unlocked")}.",
+                    Type = nowLocked ? "warning" : "info",
+                    Icon = "manage_accounts",
+                    RelatedEntityType = "Account",
+                    Link = "/users"
+                },
+                cancellationToken: cancellationToken);
+        }
+
+        if (!nowLocked)
+        {
+            await NotificationDispatchHelper.TryQueueUserNotificationAsync(
+                _taskQueue,
+                _notificationService,
+                user.TenantId,
+                user.Id,
+                new NotificationDto
+                {
+                    TenantId = user.TenantId,
+                    Title = "Account Unlocked",
+                    Message = "Your user account has been unlocked by an administrator.",
+                    Type = "success",
+                    Icon = "manage_accounts",
+                    RelatedEntityType = "Account",
+                    Link = "/profile"
+                },
+                cancellationToken: cancellationToken);
+        }
+
+        return (true, nowLocked, null);
     }
 
     private async Task<UserDto> MapToDtoAsync(AppUser user)

@@ -1,6 +1,9 @@
+using Inventory_Management.Application.Common;
+using Inventory_Management.Application.DTOs.Notification;
 using Inventory_Management.Application.DTOs.Tenant;
-using Inventory_Management.Domain.Entities;
 using Inventory_Management.Application.Interfaces.Repositories;
+using Inventory_Management.Application.Interfaces.Services;
+using Inventory_Management.Domain.Entities;
 using MediatR;
 
 namespace Inventory_Management.Application.Features.Tenants.Commands;
@@ -11,13 +14,19 @@ public class UpdateMyTenantCommandHandler : IRequestHandler<UpdateMyTenantComman
 {
     private readonly IGenericRepository<Tenant> _repository;
     private readonly IUnitOfWork _unitOfWork;
+    private readonly INotificationService? _notificationService;
+    private readonly IBackgroundTaskQueue? _taskQueue;
 
     public UpdateMyTenantCommandHandler(
         IGenericRepository<Tenant> repository,
-        IUnitOfWork unitOfWork)
+        IUnitOfWork unitOfWork,
+        INotificationService? notificationService = null,
+        IBackgroundTaskQueue? taskQueue = null)
     {
         _repository = repository;
         _unitOfWork = unitOfWork;
+        _notificationService = notificationService;
+        _taskQueue = taskQueue;
     }
 
     public async Task<TenantDto> Handle(UpdateMyTenantCommand request, CancellationToken cancellationToken)
@@ -50,6 +59,24 @@ public class UpdateMyTenantCommandHandler : IRequestHandler<UpdateMyTenantComman
 
         await _repository.UpdateAsync(tenant);
         await _unitOfWork.SaveChangesAsync(cancellationToken);
+
+        await NotificationDispatchHelper.TryQueueRolesNotificationAsync(
+            _taskQueue,
+            _notificationService,
+            tenant.Id,
+            new[] { "Admin", "Manager" },
+            new NotificationDto
+            {
+                TenantId = tenant.Id,
+                Title = "Shop Settings Updated",
+                Message = $"Business settings for '{tenant.Name}' were updated.",
+                Type = "info",
+                Icon = "settings",
+                RelatedEntityId = tenant.Id,
+                RelatedEntityType = "System",
+                Link = "/settings"
+            },
+            cancellationToken: cancellationToken);
 
         return new TenantDto
         {

@@ -1,3 +1,5 @@
+using Inventory_Management.Application.Common;
+using Inventory_Management.Application.DTOs.Notification;
 using Inventory_Management.Application.DTOs.Purchase;
 using Inventory_Management.Application.DTOs.PurchaseItem;
 using Inventory_Management.Application.Interfaces.Repositories;
@@ -21,6 +23,7 @@ public class PurchaseService : IPurchaseService
     private readonly IGenericRepository<BottleTransaction> _bottleTxRepo;
     private readonly Inventory_Management.Application.Interfaces.Services.ICurrentTenant _currentTenant;
     private readonly IGenericRepository<Tenant> _tenantRepo;
+    private readonly IBackgroundTaskQueue? _taskQueue;
 
     public PurchaseService(
         IPurchaseRepository purchaseRepository,
@@ -33,7 +36,8 @@ public class PurchaseService : IPurchaseService
         IGenericRepository<Inventory_Management.Domain.Entities.BottleInventory> bottleInvRepo,
         IGenericRepository<BottleTransaction> bottleTxRepo,
         Inventory_Management.Application.Interfaces.Services.ICurrentTenant currentTenant,
-        IGenericRepository<Tenant> tenantRepo)
+        IGenericRepository<Tenant> tenantRepo,
+        IBackgroundTaskQueue? taskQueue = null)
     {
         _purchaseRepository = purchaseRepository;
         _purchaseItemRepository = purchaseItemRepository;
@@ -46,6 +50,7 @@ public class PurchaseService : IPurchaseService
         _bottleTxRepo = bottleTxRepo;
         _currentTenant = currentTenant;
         _tenantRepo = tenantRepo;
+        _taskQueue = taskQueue;
     }
 
     public async Task<PurchaseDto> GetByIdAsync(Guid id)
@@ -98,14 +103,17 @@ public class PurchaseService : IPurchaseService
         if (created != null)
         {
             var supplierName = supplier?.Name ?? "Unknown Supplier";
-            await _notificationService.SendToRolesAsync(
+            await NotificationDispatchHelper.TryQueueRolesNotificationAsync(
+                _taskQueue,
+                _notificationService,
+                _currentTenant.TenantId,
                 new[] { "Admin", "Manager" },
-                new Inventory_Management.Application.DTOs.Notification.NotificationDto
+                new NotificationDto
                 {
                     Title = "New Purchase",
-                    Message = $"A new purchase from {supplierName} has been created.",
-                    Type = "success",
-                    Icon = "shopping_cart",
+                    Message = $"A new purchase ({created.PurchaseNumber}) from {supplierName} has been created.",
+                    Type = "info",
+                    Icon = "local_shipping",
                     RelatedEntityId = created.Id,
                     RelatedEntityType = "Purchase",
                     Link = $"/purchases/{created.Id}"
@@ -120,6 +128,7 @@ public class PurchaseService : IPurchaseService
         var lines = await ValidateLines(dto.Items);
         var supplier = await RequireActiveSupplierAsync(dto.SupplierId);
 
+        string purchaseNumber = string.Empty;
         await _unitOfWork.ExecuteInTransactionAsync(async () =>
         {
             var purchase = await _purchaseRepository.GetWithItemsByIdAsync(dto.Id)
@@ -140,7 +149,24 @@ public class PurchaseService : IPurchaseService
 
             await _purchaseRepository.UpdateAsync(purchase);
             await _unitOfWork.SaveChangesAsync();
+            purchaseNumber = purchase.PurchaseNumber;
         });
+
+        await NotificationDispatchHelper.TryQueueRolesNotificationAsync(
+            _taskQueue,
+            _notificationService,
+            _currentTenant.TenantId,
+            new[] { "Admin", "Manager" },
+            new NotificationDto
+            {
+                Title = "Purchase Updated",
+                Message = $"Draft purchase {purchaseNumber} has been updated.",
+                Type = "info",
+                Icon = "local_shipping",
+                RelatedEntityId = dto.Id,
+                RelatedEntityType = "Purchase",
+                Link = $"/purchases/{dto.Id}"
+            });
 
         return await GetByIdAsync(dto.Id);
     }
@@ -217,14 +243,18 @@ public class PurchaseService : IPurchaseService
         });
 
         var result = await GetByIdAsync(id);
-        
-        await _notificationService.SendToRolesAsync(
+
+        await NotificationDispatchHelper.TryQueueRolesNotificationAsync(
+            _taskQueue,
+            _notificationService,
+            _currentTenant.TenantId,
             new[] { "Admin", "Manager" },
-            new Inventory_Management.Application.DTOs.Notification.NotificationDto
+            new NotificationDto
             {
                 Title = "Purchase Received",
-                Message = $"Purchase {result.PurchaseNumber} has been received and inventory has been updated.",
-                Type = "Purchase",
+                Message = $"Purchase {result.PurchaseNumber} has been completed and inventory has been updated.",
+                Type = "success",
+                Icon = "local_shipping",
                 RelatedEntityId = id,
                 RelatedEntityType = "Purchase",
                 Link = $"/purchases/{id}"
@@ -235,6 +265,7 @@ public class PurchaseService : IPurchaseService
 
     public async Task CancelAsync(Guid id, string? createdBy)
     {
+        string? cancelledNumber = null;
         await _unitOfWork.ExecuteInTransactionAsync(async () =>
         {
             var purchase = await _purchaseRepository.GetWithItemsByIdAsync(id)
@@ -298,7 +329,27 @@ public class PurchaseService : IPurchaseService
             purchase.UpdatedAt = DateTime.UtcNow;
             await _purchaseRepository.UpdateAsync(purchase);
             await _unitOfWork.SaveChangesAsync();
+            cancelledNumber = purchase.PurchaseNumber;
         });
+
+        if (cancelledNumber != null)
+        {
+            await NotificationDispatchHelper.TryQueueRolesNotificationAsync(
+                _taskQueue,
+                _notificationService,
+                _currentTenant.TenantId,
+                new[] { "Admin", "Manager" },
+                new NotificationDto
+                {
+                    Title = "Purchase Cancelled",
+                    Message = $"Purchase {cancelledNumber} status changed to Cancelled.",
+                    Type = "warning",
+                    Icon = "local_shipping",
+                    RelatedEntityId = id,
+                    RelatedEntityType = "Purchase",
+                    Link = $"/purchases/{id}"
+                });
+        }
     }
 
     public async Task DeleteAsync(Guid id)

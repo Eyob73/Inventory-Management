@@ -37,7 +37,7 @@ public class TenantResolverMiddleware
                         await context.Response.WriteAsJsonAsync(new { message = "Your company account has been suspended. Please contact the system administrator." });
                         return;
                     }
-                    if (tenant.Status == TenantStatus.Deactivated)
+                    if (tenant.Status == TenantStatus.Deactivated || !tenant.IsActive)
                     {
                         context.Response.StatusCode = StatusCodes.Status403Forbidden;
                         context.Response.ContentType = "application/json";

@@ -1,5 +1,6 @@
 using Inventory_Management.Application.Common;
 using Inventory_Management.Application.DTOs.Common;
+using Inventory_Management.Application.DTOs.Notification;
 using Inventory_Management.Application.DTOs.Payment;
 using Inventory_Management.Application.Interfaces.Repositories;
 using Inventory_Management.Application.Interfaces.Services;
@@ -19,6 +20,9 @@ public class PaymentVerificationService : IPaymentVerificationService
     private readonly IUnitOfWork _unitOfWork;
     private readonly IChekiVerificationService _chekiService;
     private readonly ILogger<PaymentVerificationService> _logger;
+    private readonly INotificationService? _notificationService;
+    private readonly IBackgroundTaskQueue? _taskQueue;
+    private readonly ICurrentTenant? _currentTenant;
 
     public PaymentVerificationService(
         IGenericRepository<PaymentVerification> verificationRepository,
@@ -27,7 +31,10 @@ public class PaymentVerificationService : IPaymentVerificationService
         IGenericRepository<Product> productRepository,
         IUnitOfWork unitOfWork,
         IChekiVerificationService chekiService,
-        ILogger<PaymentVerificationService> logger)
+        ILogger<PaymentVerificationService> logger,
+        INotificationService? notificationService = null,
+        IBackgroundTaskQueue? taskQueue = null,
+        ICurrentTenant? currentTenant = null)
     {
         _verificationRepository = verificationRepository;
         _destinationRepository = destinationRepository;
@@ -36,6 +43,9 @@ public class PaymentVerificationService : IPaymentVerificationService
         _unitOfWork = unitOfWork;
         _chekiService = chekiService;
         _logger = logger;
+        _notificationService = notificationService;
+        _taskQueue = taskQueue;
+        _currentTenant = currentTenant;
     }
 
     public async Task<VerifyPaymentResponseDto> VerifyCustomerPaymentAsync(
@@ -241,6 +251,7 @@ public class PaymentVerificationService : IPaymentVerificationService
 
             await _verificationRepository.UpdateAsync(verification);
             await _unitOfWork.SaveChangesAsync(cancellationToken);
+            await NotifyPaymentReviewRequiredAsync(verification, sale, "Telebirr direct verification requires manual review.", cancellationToken);
             return MapToResponseDto(verification, sale, destination, false, isEligibleForRetry: false, needsManualReview: true);
         }
 
@@ -270,6 +281,7 @@ public class PaymentVerificationService : IPaymentVerificationService
 
                 await _verificationRepository.UpdateAsync(verification);
                 await _unitOfWork.SaveChangesAsync(cancellationToken);
+                await NotifyPaymentReviewRequiredAsync(verification, sale, "Telebirr direct verification requires manual review.", cancellationToken);
                 return MapToResponseDto(verification, sale, destination, false, isEligibleForRetry: false, needsManualReview: true);
             }
 
@@ -279,6 +291,25 @@ public class PaymentVerificationService : IPaymentVerificationService
 
             await _verificationRepository.UpdateAsync(verification);
             await _unitOfWork.SaveChangesAsync(cancellationToken);
+            await NotificationDispatchHelper.TryQueueRolesNotificationAsync(
+                _taskQueue,
+                _notificationService,
+                _currentTenant?.TenantId,
+                new[] { "Admin", "Manager" },
+                new NotificationDto
+                {
+                    Title = "Payment Verification Failed",
+                    Message = sale != null
+                        ? $"Payment reference '{normalizedRef}' for Sale {sale.SaleNumber} could not be verified."
+                        : $"Payment reference '{normalizedRef}' could not be verified.",
+                    Type = "danger",
+                    Icon = "error_outline",
+                    RelatedEntityId = sale?.Id ?? verification.Id,
+                    RelatedEntityType = sale != null ? "Sale" : "PaymentVerification",
+                    Link = sale != null ? $"/sales-history/{sale.Id}" : "/payments"
+                },
+                _logger,
+                cancellationToken);
             return MapToResponseDto(verification, sale, destination, false);
         }
 
@@ -334,6 +365,7 @@ public class PaymentVerificationService : IPaymentVerificationService
 
             await _verificationRepository.UpdateAsync(verification);
             await _unitOfWork.SaveChangesAsync(cancellationToken);
+            await NotifyPaymentReviewRequiredAsync(verification, sale, verification.FailureMessage ?? "Verified amount exceeds balance margin.", cancellationToken);
             return MapToResponseDto(verification, sale, destination, false, needsManualReview: true);
         }
 
@@ -371,6 +403,7 @@ public class PaymentVerificationService : IPaymentVerificationService
 
             await _verificationRepository.UpdateAsync(verification);
             await _unitOfWork.SaveChangesAsync(cancellationToken);
+            await NotifyPaymentReviewRequiredAsync(verification, sale, verification.FailureMessage ?? "Destination mismatch requires manual review.", cancellationToken);
             return MapToResponseDto(verification, sale, destination, false, needsManualReview: true);
         }
 
@@ -382,6 +415,7 @@ public class PaymentVerificationService : IPaymentVerificationService
 
             await _verificationRepository.UpdateAsync(verification);
             await _unitOfWork.SaveChangesAsync(cancellationToken);
+            await NotifyPaymentReviewRequiredAsync(verification, sale, verification.FailureMessage, cancellationToken);
             return MapToResponseDto(verification, sale, destination, false, needsManualReview: true);
         }
 
@@ -412,6 +446,28 @@ public class PaymentVerificationService : IPaymentVerificationService
 
         await _verificationRepository.UpdateAsync(verification);
         await _unitOfWork.SaveChangesAsync(cancellationToken);
+
+        if (sale != null)
+        {
+            await NotificationDispatchHelper.TryQueueRolesAndUserNotificationAsync(
+                _taskQueue,
+                _notificationService,
+                _currentTenant?.TenantId,
+                new[] { "Admin", "Manager" },
+                sale.UserId,
+                new NotificationDto
+                {
+                    Title = "Payment Received",
+                    Message = $"Payment of {verifiedAmt:N2} ETB verified for Sale {sale.SaleNumber}. Sale status: {sale.Status}.",
+                    Type = "success",
+                    Icon = "payments",
+                    RelatedEntityId = sale.Id,
+                    RelatedEntityType = "Sale",
+                    Link = $"/sales-history/{sale.Id}"
+                },
+                _logger,
+                cancellationToken);
+        }
 
         return MapToResponseDto(verification, sale, destination, sale != null);
     }
@@ -723,7 +779,55 @@ public class PaymentVerificationService : IPaymentVerificationService
         await _verificationRepository.UpdateAsync(verification);
         await _unitOfWork.SaveChangesAsync(cancellationToken);
 
+        await NotificationDispatchHelper.TryQueueRolesAndUserNotificationAsync(
+            _taskQueue,
+            _notificationService,
+            _currentTenant?.TenantId,
+            new[] { "Admin", "Manager" },
+            sale.UserId,
+            new NotificationDto
+            {
+                Title = "Payment Status Changed",
+                Message = dto.Approved
+                    ? $"Manual review approved payment for Sale {sale.SaleNumber}. Status is now {sale.Status}."
+                    : $"Manual review rejected payment for Sale {sale.SaleNumber}.",
+                Type = dto.Approved ? "success" : "danger",
+                Icon = dto.Approved ? "check_circle" : "error_outline",
+                RelatedEntityId = sale.Id,
+                RelatedEntityType = "Sale",
+                Link = $"/sales-history/{sale.Id}"
+            },
+            _logger,
+            cancellationToken);
+
         return await GetVerificationByIdAsync(id, cancellationToken);
+    }
+
+    private Task NotifyPaymentReviewRequiredAsync(
+        PaymentVerification verification,
+        Sale? sale,
+        string reason,
+        CancellationToken cancellationToken)
+    {
+        return NotificationDispatchHelper.TryQueueRolesNotificationAsync(
+            _taskQueue,
+            _notificationService,
+            _currentTenant?.TenantId,
+            new[] { "Admin", "Manager" },
+            new NotificationDto
+            {
+                Title = "Payment Review Required",
+                Message = sale != null
+                    ? $"Sale {sale.SaleNumber} payment ({verification.SubmittedReference}) needs review: {reason}"
+                    : $"Payment verification ({verification.SubmittedReference}) needs review: {reason}",
+                Type = "warning",
+                Icon = "warning_amber",
+                RelatedEntityId = sale?.Id ?? verification.Id,
+                RelatedEntityType = sale != null ? "Sale" : "PaymentVerification",
+                Link = sale != null ? $"/sales-history/{sale.Id}" : "/payments"
+            },
+            _logger,
+            cancellationToken);
     }
 
     private static VerifyPaymentResponseDto MapToResponseDto(

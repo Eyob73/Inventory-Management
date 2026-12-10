@@ -1,5 +1,8 @@
-using Inventory_Management.Domain.Entities;
+using Inventory_Management.Application.Common;
+using Inventory_Management.Application.DTOs.Notification;
 using Inventory_Management.Application.Interfaces.Repositories;
+using Inventory_Management.Application.Interfaces.Services;
+using Inventory_Management.Domain.Entities;
 using MediatR;
 using Microsoft.EntityFrameworkCore;
 
@@ -31,15 +34,19 @@ public class ProcessSaleBottlesCommandHandler : IRequestHandler<ProcessSaleBottl
     private readonly IUnitOfWork _unitOfWork;
     private readonly Inventory_Management.Application.Interfaces.Services.ICurrentTenant _currentTenant;
     private readonly IGenericRepository<Tenant> _tenantRepo;
+    private readonly INotificationService? _notificationService;
+    private readonly IBackgroundTaskQueue? _taskQueue;
 
     public ProcessSaleBottlesCommandHandler(
-        IGenericRepository<Product> prodRepo, 
-        IGenericRepository<Inventory_Management.Domain.Entities.BottleInventory> invRepo, 
-        IGenericRepository<BottleTransaction> txRepo, 
-        IGenericRepository<CustomerBottleBalance> balRepo, 
+        IGenericRepository<Product> prodRepo,
+        IGenericRepository<Inventory_Management.Domain.Entities.BottleInventory> invRepo,
+        IGenericRepository<BottleTransaction> txRepo,
+        IGenericRepository<CustomerBottleBalance> balRepo,
         IUnitOfWork unitOfWork,
         Inventory_Management.Application.Interfaces.Services.ICurrentTenant currentTenant,
-        IGenericRepository<Tenant> tenantRepo)
+        IGenericRepository<Tenant> tenantRepo,
+        INotificationService? notificationService = null,
+        IBackgroundTaskQueue? taskQueue = null)
     {
         _prodRepo = prodRepo;
         _invRepo = invRepo;
@@ -48,6 +55,8 @@ public class ProcessSaleBottlesCommandHandler : IRequestHandler<ProcessSaleBottl
         _unitOfWork = unitOfWork;
         _currentTenant = currentTenant;
         _tenantRepo = tenantRepo;
+        _notificationService = notificationService;
+        _taskQueue = taskQueue;
     }
 
     public async Task<bool> Handle(ProcessSaleBottlesCommand request, CancellationToken cancellationToken)
@@ -64,6 +73,10 @@ public class ProcessSaleBottlesCommandHandler : IRequestHandler<ProcessSaleBottl
         var productIds = request.Items.Select(x => x.ProductId).Distinct().ToList();
         var products = await _prodRepo.Query().Where(x => productIds.Contains(x.Id)).ToListAsync(cancellationToken);
 
+        var exchangedCount = 0;
+        var issuedCount = 0;
+        var lastUpdatedCustomerBalance = 0;
+
         foreach (var item in request.Items)
         {
             var product = products.FirstOrDefault(x => x.Id == item.ProductId);
@@ -79,12 +92,13 @@ public class ProcessSaleBottlesCommandHandler : IRequestHandler<ProcessSaleBottl
 
             // Decrease full bottles for every sale of returnable drink
             inventory.FullBottles -= item.Quantity;
-            
+
             if (item.IsBottleExchange)
             {
                 // Customer provided empty bottles in exchange
                 inventory.EmptyBottles += item.Quantity;
-                
+                exchangedCount += item.Quantity;
+
                 await _txRepo.AddAsync(new BottleTransaction
                 {
                     BottleTypeId = bottleTypeId,
@@ -101,7 +115,8 @@ public class ProcessSaleBottlesCommandHandler : IRequestHandler<ProcessSaleBottl
             {
                 // Customer took bottles and paid deposit
                 inventory.WithCustomers += item.Quantity;
-                
+                issuedCount += item.Quantity;
+
                 var balance = await _balRepo.Query().FirstOrDefaultAsync(x => x.CustomerId == request.CustomerId && x.BottleTypeId == bottleTypeId, cancellationToken);
                 if (balance == null)
                 {
@@ -109,7 +124,7 @@ public class ProcessSaleBottlesCommandHandler : IRequestHandler<ProcessSaleBottl
                     await _balRepo.AddAsync(balance);
                 }
                 balance.Balance += item.Quantity;
-                
+
                 decimal itemTotalDeposit = (item.Quantity * item.BottleDepositAmount);
                 if (request.AdditionalBottleDeposit > 0)
                 {
@@ -119,7 +134,8 @@ public class ProcessSaleBottlesCommandHandler : IRequestHandler<ProcessSaleBottl
 
                 balance.TotalDeposit += itemTotalDeposit;
                 balance.LastUpdatedAt = DateTime.UtcNow;
-                
+                lastUpdatedCustomerBalance = balance.Balance;
+
                 await _txRepo.AddAsync(new BottleTransaction
                 {
                     BottleTypeId = bottleTypeId,
@@ -133,11 +149,39 @@ public class ProcessSaleBottlesCommandHandler : IRequestHandler<ProcessSaleBottl
                     CreatedAt = DateTime.UtcNow
                 });
             }
-            
+
             inventory.LastUpdatedAt = DateTime.UtcNow;
         }
 
         await _unitOfWork.SaveChangesAsync(cancellationToken);
+
+        if (issuedCount > 0 || exchangedCount > 0)
+        {
+            var title = issuedCount > 0 && request.CustomerId.HasValue
+                ? "Customer Bottle Balance Updated"
+                : "Bottle Transaction";
+            var summary = issuedCount > 0 && request.CustomerId.HasValue
+                ? $"Issued {issuedCount} bottle(s) on sale; customer bottle balance is now {lastUpdatedCustomerBalance}."
+                : $"Processed {exchangedCount} exchanged and {issuedCount} issued returnable bottle(s).";
+
+            await NotificationDispatchHelper.TryQueueRolesNotificationAsync(
+                _taskQueue,
+                _notificationService,
+                _currentTenant.TenantId,
+                new[] { "Admin", "Manager" },
+                new NotificationDto
+                {
+                    Title = title,
+                    Message = summary,
+                    Type = "info",
+                    Icon = "liquor",
+                    RelatedEntityId = request.CustomerId ?? request.SaleId,
+                    RelatedEntityType = request.CustomerId.HasValue ? "Customer" : "BottleTransaction",
+                    Link = request.CustomerId.HasValue ? $"/customers/{request.CustomerId}" : "/bottles/transactions"
+                },
+                cancellationToken: cancellationToken);
+        }
+
         return true;
     }
 }

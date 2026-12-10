@@ -1,4 +1,6 @@
 using System.Security.Claims;
+using Inventory_Management.Application.Common;
+using Inventory_Management.Application.DTOs.Notification;
 using Inventory_Management.Application.Interfaces.Services;
 using Inventory_Management.Domain.Entities;
 using Microsoft.AspNetCore.Authorization;
@@ -184,7 +186,9 @@ public class AuthController : ControllerBase
     [ProducesResponseType(StatusCodes.Status401Unauthorized)]
     public async Task<IActionResult> ChangePassword(
         [FromBody] ChangePasswordDto dto,
-        [FromServices] UserManager<AppUser> userManager)
+        [FromServices] UserManager<AppUser> userManager,
+        [FromServices] INotificationService? notificationService = null,
+        [FromServices] IBackgroundTaskQueue? taskQueue = null)
     {
         var userId = User.FindFirstValue(ClaimTypes.NameIdentifier);
         if (string.IsNullOrEmpty(userId))
@@ -200,6 +204,22 @@ public class AuthController : ControllerBase
             var errors = result.Errors.Select(e => e.Description);
             return BadRequest(new { errors });
         }
+
+        await NotificationDispatchHelper.TryQueueUserNotificationAsync(
+            taskQueue,
+            notificationService,
+            user.TenantId,
+            user.Id,
+            new NotificationDto
+            {
+                TenantId = user.TenantId,
+                Title = "Password Updated",
+                Message = "Your account password was changed successfully.",
+                Type = "info",
+                Icon = "manage_accounts",
+                RelatedEntityType = "Account",
+                Link = "/profile"
+            });
 
         return Ok(new { message = "Password updated successfully." });
     }

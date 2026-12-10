@@ -1,3 +1,5 @@
+using Inventory_Management.Application.Common;
+using Inventory_Management.Application.DTOs.Notification;
 using Inventory_Management.Application.DTOs.Product;
 using Inventory_Management.Application.Interfaces.Repositories;
 using Inventory_Management.Application.Interfaces.Services;
@@ -18,6 +20,8 @@ public class CreateProductCommandHandler : IRequestHandler<CreateProductCommand,
     private readonly IUnitOfWork _unitOfWork;
     private readonly IFileStorageService _fileStorageService;
     private readonly INotificationService _notificationService;
+    private readonly IBackgroundTaskQueue? _taskQueue;
+    private readonly ICurrentTenant? _currentTenant;
 
     public CreateProductCommandHandler(
         IGenericRepository<Product> productRepository, 
@@ -26,7 +30,9 @@ public class CreateProductCommandHandler : IRequestHandler<CreateProductCommand,
         IFileStorageService fileStorageService,
         INotificationService notificationService,
         IGenericRepository<Category>? categoryRepository = null,
-        IGenericRepository<Supplier>? supplierRepository = null)
+        IGenericRepository<Supplier>? supplierRepository = null,
+        IBackgroundTaskQueue? taskQueue = null,
+        ICurrentTenant? currentTenant = null)
     {
         _productRepository = productRepository;
         _bottleTypeRepository = bottleTypeRepository;
@@ -35,6 +41,8 @@ public class CreateProductCommandHandler : IRequestHandler<CreateProductCommand,
         _notificationService = notificationService;
         _categoryRepository = categoryRepository;
         _supplierRepository = supplierRepository;
+        _taskQueue = taskQueue;
+        _currentTenant = currentTenant;
     }
 
     public async Task<ProductDto> Handle(CreateProductCommand command, CancellationToken cancellationToken)
@@ -109,9 +117,12 @@ public class CreateProductCommandHandler : IRequestHandler<CreateProductCommand,
         await _productRepository.AddAsync(product);
         await _unitOfWork.SaveChangesAsync(cancellationToken);
 
-        await _notificationService.SendToRolesAsync(
+        await NotificationDispatchHelper.TryQueueRolesNotificationAsync(
+            _taskQueue,
+            _notificationService,
+            _currentTenant?.TenantId ?? product.TenantId,
             new[] { "Admin", "Manager" },
-            new Inventory_Management.Application.DTOs.Notification.NotificationDto
+            new NotificationDto
             {
                 Title = "New Product Added",
                 Message = $"Product '{product.Name}' (SKU: {product.SKU}) has been added to the catalog.",
@@ -120,7 +131,8 @@ public class CreateProductCommandHandler : IRequestHandler<CreateProductCommand,
                 RelatedEntityId = product.Id,
                 RelatedEntityType = "Product",
                 Link = $"/products/{product.Id}"
-            });
+            },
+            cancellationToken: cancellationToken);
 
         return Map(product);
     }
