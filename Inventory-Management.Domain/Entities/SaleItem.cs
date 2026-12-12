@@ -11,7 +11,11 @@ public class SaleItem : IMultiTenant
 
     public Guid ProductId { get; set; }
     public Product? Product { get; set; }
+    public Guid? ProductVariantId { get; set; }
+    public ProductVariant? ProductVariant { get; set; }
     public string ProductName { get; set; } = string.Empty;
+    public string? VariantName { get; set; }
+    public string? VariantAttributesJson { get; set; }
     public string SKU { get; set; } = string.Empty;
 
     public int Quantity { get; set; }

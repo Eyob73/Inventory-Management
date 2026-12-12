@@ -14,6 +14,7 @@ namespace Inventory_Management.Application.Services;
 public class InventoryService : IInventoryService
 {
     private readonly IGenericRepository<Product> _productRepository;
+    private readonly IGenericRepository<ProductVariant>? _variantRepository;
     private readonly IGenericRepository<InventoryTransaction> _transactionRepository;
     private readonly IGenericRepository<Tenant> _tenantRepository;
     private readonly ICurrentTenant _currentTenant;
@@ -28,7 +29,8 @@ public class InventoryService : IInventoryService
         ICurrentTenant currentTenant,
         IUnitOfWork unitOfWork,
         INotificationService notificationService,
-        IBackgroundTaskQueue taskQueue)
+        IBackgroundTaskQueue taskQueue,
+        IGenericRepository<ProductVariant>? variantRepository = null)
     {
         _productRepository = productRepository;
         _transactionRepository = transactionRepository;
@@ -37,6 +39,7 @@ public class InventoryService : IInventoryService
         _unitOfWork = unitOfWork;
         _notificationService = notificationService;
         _taskQueue = taskQueue;
+        _variantRepository = variantRepository;
     }
 
     public Task IncreaseStockAsync(
@@ -47,11 +50,22 @@ public class InventoryService : IInventoryService
         string? referenceType,
         string? notes,
         string? createdBy)
+        => IncreaseStockAsync(productId, null, quantity, type, referenceId, referenceType, notes, createdBy);
+
+    public Task IncreaseStockAsync(
+        Guid productId,
+        Guid? productVariantId,
+        int quantity,
+        InventoryTransactionType type,
+        Guid? referenceId,
+        string? referenceType,
+        string? notes,
+        string? createdBy)
     {
         if (quantity <= 0)
             throw new ArgumentException("Quantity to increase must be greater than zero.");
 
-        return ApplyAsync(productId, quantity, type, referenceId, referenceType, notes, createdBy);
+        return ApplyAsync(productId, productVariantId, quantity, type, referenceId, referenceType, notes, createdBy);
     }
 
     public Task DecreaseStockAsync(
@@ -62,21 +76,35 @@ public class InventoryService : IInventoryService
         string? referenceType,
         string? notes,
         string? createdBy)
+        => DecreaseStockAsync(productId, null, quantity, type, referenceId, referenceType, notes, createdBy);
+
+    public Task DecreaseStockAsync(
+        Guid productId,
+        Guid? productVariantId,
+        int quantity,
+        InventoryTransactionType type,
+        Guid? referenceId,
+        string? referenceType,
+        string? notes,
+        string? createdBy)
     {
         if (quantity <= 0)
             throw new ArgumentException("Quantity to decrease must be greater than zero.");
 
-        return ApplyAsync(productId, -quantity, type, referenceId, referenceType, notes, createdBy);
+        return ApplyAsync(productId, productVariantId, -quantity, type, referenceId, referenceType, notes, createdBy);
     }
 
-    public async Task AdjustStockAsync(Guid productId, int delta, string? notes, string? createdBy)
+    public Task AdjustStockAsync(Guid productId, int delta, string? notes, string? createdBy)
+        => AdjustStockAsync(productId, null, delta, notes, createdBy);
+
+    public async Task AdjustStockAsync(Guid productId, Guid? productVariantId, int delta, string? notes, string? createdBy)
     {
         if (delta == 0)
             throw new ArgumentException("Adjustment quantity cannot be zero.");
 
         await _unitOfWork.ExecuteInTransactionAsync(async () =>
         {
-            await ApplyAsync(productId, delta, InventoryTransactionType.Adjustment, null, "Adjustment", notes, createdBy);
+            await ApplyAsync(productId, productVariantId, delta, InventoryTransactionType.Adjustment, null, "Adjustment", notes, createdBy);
             await _unitOfWork.SaveChangesAsync();
         });
     }
@@ -89,10 +117,14 @@ public class InventoryService : IInventoryService
         var query = _transactionRepository.Query()
             .AsNoTracking()
             .Include(t => t.Product)
+            .Include(t => t.ProductVariant)
             .AsQueryable();
 
         if (filter.ProductId.HasValue && filter.ProductId != Guid.Empty)
             query = query.Where(t => t.ProductId == filter.ProductId.Value);
+
+        if (filter.ProductVariantId.HasValue && filter.ProductVariantId != Guid.Empty)
+            query = query.Where(t => t.ProductVariantId == filter.ProductVariantId.Value);
 
         if (!string.IsNullOrWhiteSpace(filter.Type)
             && Enum.TryParse<InventoryTransactionType>(filter.Type, true, out var type))
@@ -117,6 +149,8 @@ public class InventoryService : IInventoryService
             var term = filter.SearchTerm.Trim().ToLower();
             query = query.Where(t =>
                 (t.Product != null && (t.Product.Name.ToLower().Contains(term) || t.Product.SKU.ToLower().Contains(term)))
+                || (t.VariantName != null && t.VariantName.ToLower().Contains(term))
+                || (t.VariantSKU != null && t.VariantSKU.ToLower().Contains(term))
                 || (t.Notes != null && t.Notes.ToLower().Contains(term))
                 || (t.ReferenceType != null && t.ReferenceType.ToLower().Contains(term)));
         }
@@ -142,9 +176,27 @@ public class InventoryService : IInventoryService
         var product = await _productRepository.GetByIdAsync(productId)
             ?? throw new KeyNotFoundException($"Product with ID {productId} was not found.");
 
+        int tenantThreshold = 10;
+        if (_currentTenant?.TenantId.HasValue == true)
+        {
+            var tenant = await _tenantRepository.GetByIdAsync(_currentTenant.TenantId.Value);
+            if (tenant != null)
+                tenantThreshold = tenant.LowStockThreshold;
+        }
+
+        var variants = _variantRepository != null
+            ? await _variantRepository.Query()
+                .AsNoTracking()
+                .Where(v => v.ProductId == productId && !v.IsDeleted)
+                .OrderByDescending(v => v.IsActive)
+                .ThenBy(v => v.Name)
+                .ToListAsync()
+            : [];
+
         var recent = await _transactionRepository.Query()
             .AsNoTracking()
             .Include(t => t.Product)
+            .Include(t => t.ProductVariant)
             .Where(t => t.ProductId == productId)
             .OrderByDescending(t => t.CreatedAt)
             .Take(10)
@@ -155,14 +207,29 @@ public class InventoryService : IInventoryService
             ProductId = product.Id,
             ProductName = product.Name,
             SKU = product.SKU,
-            QuantityInStock = product.QuantityInStock,
+            HasVariants = product.HasVariants,
+            QuantityInStock = product.HasVariants ? variants.Sum(v => v.StockQuantity) : product.QuantityInStock,
             MinimumStock = product.MinimumStock,
+            Variants = variants.Select(v => new VariantStockItemDto
+            {
+                VariantId = v.Id,
+                VariantName = v.Name,
+                SKU = v.SKU,
+                Barcode = v.Barcode,
+                StockQuantity = v.StockQuantity,
+                MinimumStockLevel = v.MinimumStockLevel,
+                MaximumStockLevel = v.MaximumStockLevel,
+                ReorderLevel = v.ReorderLevel,
+                IsActive = v.IsActive,
+                IsLowStock = ProductDtoMapper.IsVariantLowStock(v, tenantThreshold)
+            }).ToList(),
             RecentTransactions = recent.Select(MapTransaction).ToList()
         };
     }
 
     private async Task ApplyAsync(
         Guid productId,
+        Guid? productVariantId,
         int delta,
         InventoryTransactionType type,
         Guid? referenceId,
@@ -173,23 +240,99 @@ public class InventoryService : IInventoryService
         var product = await _productRepository.GetByIdAsync(productId)
             ?? throw new KeyNotFoundException($"Product with ID {productId} was not found.");
 
-        var previous = product.QuantityInStock;
-        var next = previous + delta;
-
-        if (next < 0)
+        int tenantThreshold = 10;
+        if (_currentTenant?.TenantId.HasValue == true)
         {
-            throw new InvalidOperationException(
-                $"Insufficient stock for product '{product.Name}'. Available: {previous}, requested change: {delta}.");
+            var tenant = await _tenantRepository.GetByIdAsync(_currentTenant.TenantId.Value);
+            if (tenant != null)
+                tenantThreshold = tenant.LowStockThreshold;
         }
 
-        product.QuantityInStock = next;
-        product.UpdatedAt = DateTime.UtcNow;
-        await _productRepository.UpdateAsync(product);
+        int previous;
+        int next;
+        int threshold;
+        string displayName;
+        string? variantName = null;
+        string? variantSku = null;
+        Guid? resolvedVariantId = null;
+
+        if (product.HasVariants)
+        {
+            if (!productVariantId.HasValue || productVariantId.Value == Guid.Empty)
+            {
+                throw new InvalidOperationException(
+                    $"Product '{product.Name}' uses variants. Please specify a product variant.");
+            }
+
+            if (_variantRepository == null)
+            {
+                throw new InvalidOperationException("Variant repository is not configured.");
+            }
+
+            var productVariants = await _variantRepository.Query()
+                .Where(v => v.ProductId == product.Id)
+                .ToListAsync();
+
+            var variant = productVariants.FirstOrDefault(v => v.Id == productVariantId.Value)
+                ?? throw new KeyNotFoundException($"Variant with ID {productVariantId} was not found for product '{product.Name}'.");
+
+            previous = variant.StockQuantity;
+            next = previous + delta;
+
+            if (next < 0)
+            {
+                throw new InvalidOperationException(
+                    $"Insufficient stock for variant '{product.Name} - {variant.Name}' ({variant.SKU}). Available: {previous}, requested change: {delta}.");
+            }
+
+            variant.StockQuantity = next;
+            variant.UpdatedAt = DateTime.UtcNow;
+            await _variantRepository.UpdateAsync(variant);
+
+            // Keep parent aggregated stock strictly synchronized with all non-deleted variants
+            // (summing loaded tracked entities ensures accuracy across multi-line purchases/sales in one transaction)
+            product.QuantityInStock = productVariants.Sum(v => v.StockQuantity);
+            product.UpdatedAt = DateTime.UtcNow;
+            await _productRepository.UpdateAsync(product);
+
+            resolvedVariantId = variant.Id;
+            variantName = variant.Name;
+            variantSku = variant.SKU;
+            displayName = $"{product.Name} ({variant.Name})";
+            threshold = ProductDtoMapper.GetEffectiveLowStockThreshold(variant, tenantThreshold);
+        }
+        else
+        {
+            if (productVariantId.HasValue && productVariantId.Value != Guid.Empty)
+            {
+                throw new InvalidOperationException(
+                    $"Product '{product.Name}' is a simple product and does not accept variant adjustments.");
+            }
+
+            previous = product.QuantityInStock;
+            next = previous + delta;
+
+            if (next < 0)
+            {
+                throw new InvalidOperationException(
+                    $"Insufficient stock for product '{product.Name}'. Available: {previous}, requested change: {delta}.");
+            }
+
+            product.QuantityInStock = next;
+            product.UpdatedAt = DateTime.UtcNow;
+            await _productRepository.UpdateAsync(product);
+
+            displayName = product.Name;
+            threshold = product.MinimumStock > 0 ? product.MinimumStock : tenantThreshold;
+        }
 
         await _transactionRepository.AddAsync(new InventoryTransaction
         {
             Id = Guid.NewGuid(),
             ProductId = product.Id,
+            ProductVariantId = resolvedVariantId,
+            VariantName = variantName,
+            VariantSKU = variantSku,
             Type = type,
             Quantity = delta,
             PreviousQuantity = previous,
@@ -200,15 +343,6 @@ public class InventoryService : IInventoryService
             CreatedAt = DateTime.UtcNow,
             CreatedBy = createdBy
         });
-
-        // Notifications
-        int threshold = product.MinimumStock;
-        if (threshold == 0 && _currentTenant.TenantId.HasValue)
-        {
-            var tenant = await _tenantRepository.GetByIdAsync(_currentTenant.TenantId.Value);
-            if (tenant != null)
-                threshold = tenant.LowStockThreshold;
-        }
 
         bool becameLowStock = previous > threshold && next <= threshold && next > 0;
         bool becameOutOfStock = previous > 0 && next == 0;
@@ -229,7 +363,7 @@ public class InventoryService : IInventoryService
                 new NotificationDto
                 {
                     Title = "Out of Stock",
-                    Message = $"{product.Name} is currently out of stock.",
+                    Message = $"{displayName} is currently out of stock.",
                     Type = "danger",
                     Icon = "error_outline",
                     RelatedEntityId = product.Id,
@@ -247,7 +381,7 @@ public class InventoryService : IInventoryService
                 new NotificationDto
                 {
                     Title = "Low Stock Alert",
-                    Message = $"{product.Name} is running low. Current stock: {next}.",
+                    Message = $"{displayName} is running low. Current stock: {next}.",
                     Type = "warning",
                     Icon = "warning_amber",
                     RelatedEntityId = product.Id,
@@ -265,7 +399,7 @@ public class InventoryService : IInventoryService
                 new NotificationDto
                 {
                     Title = "Inventory Updated",
-                    Message = $"{product.Name} stock replenished to {next} unit(s).",
+                    Message = $"{displayName} stock replenished to {next} unit(s).",
                     Type = "info",
                     Icon = "inventory_2",
                     RelatedEntityId = product.Id,
@@ -285,7 +419,7 @@ public class InventoryService : IInventoryService
                 new NotificationDto
                 {
                     Title = "Stock Adjusted",
-                    Message = $"{product.Name} stock adjusted by {signedDelta} (new stock: {next}).",
+                    Message = $"{displayName} stock adjusted by {signedDelta} (new stock: {next}).",
                     Type = "info",
                     Icon = "inventory_2",
                     RelatedEntityId = product.Id,
@@ -301,7 +435,11 @@ public class InventoryService : IInventoryService
         TenantId = t.TenantId,
         ProductId = t.ProductId,
         ProductName = t.Product?.Name ?? string.Empty,
-        SKU = t.Product?.SKU ?? string.Empty,
+        ProductVariantId = t.ProductVariantId,
+        VariantName = t.VariantName ?? t.ProductVariant?.Name,
+        SKU = !string.IsNullOrWhiteSpace(t.VariantSKU)
+            ? t.VariantSKU!
+            : (t.ProductVariant?.SKU ?? t.Product?.SKU ?? string.Empty),
         Type = t.Type.ToString(),
         Quantity = t.Quantity,
         PreviousQuantity = t.PreviousQuantity,

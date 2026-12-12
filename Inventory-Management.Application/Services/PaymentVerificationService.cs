@@ -17,6 +17,7 @@ public class PaymentVerificationService : IPaymentVerificationService
     private readonly IGenericRepository<PaymentDestination> _destinationRepository;
     private readonly ISaleRepository _saleRepository;
     private readonly IGenericRepository<Product> _productRepository;
+    private readonly IGenericRepository<ProductVariant>? _variantRepository;
     private readonly IUnitOfWork _unitOfWork;
     private readonly IChekiVerificationService _chekiService;
     private readonly ILogger<PaymentVerificationService> _logger;
@@ -34,7 +35,8 @@ public class PaymentVerificationService : IPaymentVerificationService
         ILogger<PaymentVerificationService> logger,
         INotificationService? notificationService = null,
         IBackgroundTaskQueue? taskQueue = null,
-        ICurrentTenant? currentTenant = null)
+        ICurrentTenant? currentTenant = null,
+        IGenericRepository<ProductVariant>? variantRepository = null)
     {
         _verificationRepository = verificationRepository;
         _destinationRepository = destinationRepository;
@@ -46,6 +48,7 @@ public class PaymentVerificationService : IPaymentVerificationService
         _notificationService = notificationService;
         _taskQueue = taskQueue;
         _currentTenant = currentTenant;
+        _variantRepository = variantRepository;
     }
 
     public async Task<VerifyPaymentResponseDto> VerifyCustomerPaymentAsync(
@@ -121,7 +124,16 @@ public class PaymentVerificationService : IPaymentVerificationService
                 var product = await _productRepository.GetByIdAsync(item.ProductId)
                     ?? throw new KeyNotFoundException($"Product with ID '{item.ProductId}' was not found.");
 
-                subtotal += item.Quantity * product.Price;
+                decimal unitPrice = product.Price;
+                if (item.ProductVariantId.HasValue && item.ProductVariantId.Value != Guid.Empty && _variantRepository != null)
+                {
+                    var variant = await _variantRepository.Query()
+                        .FirstOrDefaultAsync(v => v.Id == item.ProductVariantId.Value && v.ProductId == product.Id, cancellationToken)
+                        ?? throw new KeyNotFoundException($"Variant with ID '{item.ProductVariantId}' was not found.");
+                    unitPrice = variant.Price;
+                }
+
+                subtotal += item.Quantity * unitPrice;
             }
 
             decimal discount = Math.Max(0m, dto.Cart.DiscountAmount);

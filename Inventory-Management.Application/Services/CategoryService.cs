@@ -1,8 +1,10 @@
+using Inventory_Management.Application.Common;
 using Inventory_Management.Application.DTOs.Category;
 using Inventory_Management.Application.DTOs.Product;
 using Inventory_Management.Application.Interfaces.Repositories;
 using Inventory_Management.Application.Interfaces.Services;
 using Inventory_Management.Domain.Entities;
+using Microsoft.EntityFrameworkCore;
 
 namespace Inventory_Management.Application.Services;
 
@@ -27,26 +29,17 @@ public class CategoryService : ICategoryService
         var category = await _categoryRepository.GetByIdAsync(id)
             ?? throw new KeyNotFoundException($"Category with ID {id} not found.");
 
-        var allProducts = await _productRepository.GetAllAsync();
-        var categoryProducts = allProducts
+        var categoryProducts = await _productRepository.Query()
+            .AsNoTracking()
+            .Include(p => p.Variants.Where(v => !v.IsDeleted))
+                .ThenInclude(v => v.VariantAttributeValues.Where(l => !l.IsDeleted))
+                    .ThenInclude(l => l.VariantAttributeValue!)
+                        .ThenInclude(val => val.VariantAttribute)
             .Where(p => p.CategoryId == id && !p.IsDeleted)
-            .Select(p => new ProductDto
-            {
-                Id = p.Id,
-                TenantId = p.TenantId,
-                Name = p.Name,
-                SKU = p.SKU,
-                Barcode = p.Barcode,
-                Description = p.Description,
-                ImageUrl = p.ImageUrl,
-                Price = p.Price,
-                Cost = p.Cost,
-                QuantityInStock = p.QuantityInStock,
-                CategoryId = p.CategoryId,
-                SupplierId = p.SupplierId,
-                CreatedAt = p.CreatedAt,
-                UpdatedAt = p.UpdatedAt
-            })
+            .ToListAsync();
+
+        var mappedProducts = categoryProducts
+            .Select(p => ProductDtoMapper.MapProduct(p))
             .ToList();
 
         return new CategoryDetailDto
@@ -56,9 +49,9 @@ public class CategoryService : ICategoryService
             Name = category.Name,
             Description = category.Description,
             IsActive = category.IsActive,
-            ProductCount = categoryProducts.Count,
+            ProductCount = mappedProducts.Count,
             CreatedAt = category.CreatedAt,
-            Products = categoryProducts
+            Products = mappedProducts
         };
     }
 

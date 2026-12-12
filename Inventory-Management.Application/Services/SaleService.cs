@@ -7,6 +7,7 @@ using Inventory_Management.Application.Interfaces.Repositories;
 using Inventory_Management.Application.Interfaces.Services;
 using Inventory_Management.Domain.Entities;
 using Inventory_Management.Domain.Enums;
+using Microsoft.EntityFrameworkCore;
 using Microsoft.Extensions.DependencyInjection;
 
 namespace Inventory_Management.Application.Services;
@@ -15,6 +16,7 @@ public class SaleService : ISaleService
 {
     private readonly ISaleRepository _saleRepository;
     private readonly IGenericRepository<Product> _productRepository;
+    private readonly IGenericRepository<ProductVariant>? _variantRepository;
     private readonly IGenericRepository<Customer> _customerRepository;
     private readonly IGenericRepository<PaymentVerification> _verificationRepository;
     private readonly IInventoryService _inventoryService;
@@ -34,7 +36,8 @@ public class SaleService : ISaleService
         INotificationService notificationService,
         IBackgroundTaskQueue taskQueue,
         ICurrentTenant currentTenant,
-        MediatR.IMediator mediator)
+        MediatR.IMediator mediator,
+        IGenericRepository<ProductVariant>? variantRepository = null)
     {
         _saleRepository = saleRepository;
         _productRepository = productRepository;
@@ -46,6 +49,7 @@ public class SaleService : ISaleService
         _taskQueue = taskQueue;
         _currentTenant = currentTenant;
         _mediator = mediator;
+        _variantRepository = variantRepository;
     }
 
     public async Task<SaleDto> CreateSaleAsync(CreateSaleDto dto, string? userId, string? cashierName)
@@ -65,6 +69,10 @@ public class SaleService : ISaleService
         await _unitOfWork.ExecuteInTransactionAsync(async () =>
         {
             var productsDict = new Dictionary<Guid, Product>();
+            var variantsDict = new Dictionary<Guid, ProductVariant>();
+            var variantRequestedQty = new Dictionary<Guid, int>();
+            var simpleRequestedQty = new Dictionary<Guid, int>();
+
             foreach (var item in dto.Items)
             {
                 if (!productsDict.ContainsKey(item.ProductId))
@@ -75,10 +83,58 @@ public class SaleService : ISaleService
                 }
 
                 var prod = productsDict[item.ProductId];
-                if (prod.QuantityInStock < item.Quantity)
+                if (prod.HasVariants)
                 {
-                    throw new InvalidOperationException(
-                        $"Insufficient stock for product '{prod.Name}'. Available: {prod.QuantityInStock}, Requested: {item.Quantity}.");
+                    if (!item.ProductVariantId.HasValue || item.ProductVariantId.Value == Guid.Empty)
+                    {
+                        throw new InvalidOperationException(
+                            $"Product '{prod.Name}' has variants. Please select a variant before completing the sale.");
+                    }
+
+                    if (_variantRepository == null)
+                        throw new InvalidOperationException("Variant repository is not configured.");
+
+                    if (!variantsDict.TryGetValue(item.ProductVariantId.Value, out var variant))
+                    {
+                        variant = await _variantRepository.Query()
+                            .Include(v => v.VariantAttributeValues.Where(l => !l.IsDeleted))
+                                .ThenInclude(l => l.VariantAttributeValue!)
+                                    .ThenInclude(val => val.VariantAttribute)
+                            .FirstOrDefaultAsync(v => v.Id == item.ProductVariantId.Value && v.ProductId == prod.Id)
+                            ?? throw new KeyNotFoundException($"Variant with ID {item.ProductVariantId} was not found for '{prod.Name}'.");
+
+                        variantsDict[variant.Id] = variant;
+                    }
+
+                    if (!variant.IsActive)
+                    {
+                        throw new InvalidOperationException(
+                            $"Variant '{prod.Name} - {variant.Name}' is inactive and cannot be sold.");
+                    }
+
+                    var cumulativeQty = variantRequestedQty.GetValueOrDefault(variant.Id, 0) + item.Quantity;
+                    variantRequestedQty[variant.Id] = cumulativeQty;
+                    if (variant.StockQuantity < cumulativeQty)
+                    {
+                        throw new InvalidOperationException(
+                            $"Insufficient stock for variant '{prod.Name} - {variant.Name}' ({variant.SKU}). Available: {variant.StockQuantity}, Requested: {cumulativeQty}.");
+                    }
+                }
+                else
+                {
+                    if (item.ProductVariantId.HasValue && item.ProductVariantId.Value != Guid.Empty)
+                    {
+                        throw new InvalidOperationException(
+                            $"Product '{prod.Name}' is a simple product and does not accept variant IDs.");
+                    }
+
+                    var cumulativeQty = simpleRequestedQty.GetValueOrDefault(prod.Id, 0) + item.Quantity;
+                    simpleRequestedQty[prod.Id] = cumulativeQty;
+                    if (prod.QuantityInStock < cumulativeQty)
+                    {
+                        throw new InvalidOperationException(
+                            $"Insufficient stock for product '{prod.Name}'. Available: {prod.QuantityInStock}, Requested: {cumulativeQty}.");
+                    }
                 }
             }
 
@@ -112,29 +168,57 @@ public class SaleService : ISaleService
             foreach (var itemDto in dto.Items)
             {
                 var product = productsDict[itemDto.ProductId];
+                var variant = itemDto.ProductVariantId.HasValue && itemDto.ProductVariantId.Value != Guid.Empty
+                    ? variantsDict[itemDto.ProductVariantId.Value]
+                    : null;
 
                 decimal lineSubtotal = itemDto.Quantity * itemDto.UnitPrice;
                 decimal lineDiscount = Math.Max(0m, itemDto.DiscountAmount);
                 decimal lineTotal = Math.Max(0m, lineSubtotal - lineDiscount);
 
-                await _inventoryService.DecreaseStockAsync(
-                    product.Id,
-                    itemDto.Quantity,
-                    InventoryTransactionType.Sale,
-                    sale.Id,
-                    "Sale",
-                    $"Sale {sale.SaleNumber}",
-                    userId);
+                if (variant != null)
+                {
+                    await _inventoryService.DecreaseStockAsync(
+                        product.Id,
+                        variant.Id,
+                        itemDto.Quantity,
+                        InventoryTransactionType.Sale,
+                        sale.Id,
+                        "Sale",
+                        $"Sale {sale.SaleNumber} ({variant.Name})",
+                        userId);
+                }
+                else
+                {
+                    await _inventoryService.DecreaseStockAsync(
+                        product.Id,
+                        itemDto.Quantity,
+                        InventoryTransactionType.Sale,
+                        sale.Id,
+                        "Sale",
+                        $"Sale {sale.SaleNumber}",
+                        userId);
+                }
 
                 subtotal += lineSubtotal;
+
+                string? attrsJson = null;
+                if (variant != null)
+                {
+                    var mappedVariant = ProductDtoMapper.MapVariant(variant);
+                    attrsJson = ProductDtoMapper.SerializeAttributesSnapshot(mappedVariant.Attributes);
+                }
 
                 sale.SaleItems.Add(new SaleItem
                 {
                     Id = Guid.NewGuid(),
                     SaleId = sale.Id,
                     ProductId = product.Id,
+                    ProductVariantId = variant?.Id,
                     ProductName = product.Name,
-                    SKU = product.SKU,
+                    VariantName = variant?.Name,
+                    VariantAttributesJson = attrsJson,
+                    SKU = variant?.SKU ?? product.SKU,
                     Quantity = itemDto.Quantity,
                     UnitPrice = itemDto.UnitPrice,
                     DiscountAmount = lineDiscount,
@@ -331,20 +415,36 @@ public class SaleService : ISaleService
 
             foreach (var item in sale.SaleItems)
             {
-                await _inventoryService.IncreaseStockAsync(
-                    item.ProductId,
-                    item.Quantity,
-                    InventoryTransactionType.SaleReturn,
-                    sale.Id,
-                    "SaleReturn",
-                    $"Return of sale {sale.SaleNumber}",
-                    currentUserId);
+                if (item.ProductVariantId.HasValue)
+                {
+                    await _inventoryService.IncreaseStockAsync(
+                        item.ProductId,
+                        item.ProductVariantId,
+                        item.Quantity,
+                        InventoryTransactionType.SaleReturn,
+                        sale.Id,
+                        "SaleReturn",
+                        $"Return of sale {sale.SaleNumber} ({item.VariantName ?? item.SKU})",
+                        currentUserId);
+                }
+                else
+                {
+                    await _inventoryService.IncreaseStockAsync(
+                        item.ProductId,
+                        item.Quantity,
+                        InventoryTransactionType.SaleReturn,
+                        sale.Id,
+                        "SaleReturn",
+                        $"Return of sale {sale.SaleNumber}",
+                        currentUserId);
+                }
             }
 
-            sale.Status = "Cancelled";
-            await _saleRepository.UpdateAsync(sale);
+            var trackedSale = await _saleRepository.GetByIdAsync(id) ?? sale;
+            trackedSale.Status = "Cancelled";
+            await _saleRepository.UpdateAsync(trackedSale);
             await _unitOfWork.SaveChangesAsync();
-            cancelledSale = sale;
+            cancelledSale = trackedSale;
         });
 
         if (cancelledSale != null)
@@ -440,7 +540,12 @@ public class SaleService : ISaleService
                 SaleId = si.SaleId,
                 ProductId = si.ProductId,
                 ProductName = si.ProductName,
+                ProductVariantId = si.ProductVariantId,
+                VariantName = si.VariantName ?? si.ProductVariant?.Name,
                 SKU = si.SKU,
+                VariantAttributes = si.ProductVariant != null
+                    ? ProductDtoMapper.MapVariant(si.ProductVariant).Attributes
+                    : ProductDtoMapper.DeserializeAttributesSnapshot(si.VariantAttributesJson),
                 Quantity = si.Quantity,
                 UnitPrice = si.UnitPrice,
                 DiscountAmount = si.DiscountAmount,

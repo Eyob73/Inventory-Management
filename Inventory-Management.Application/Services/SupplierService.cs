@@ -33,6 +33,8 @@ public class SupplierService : ISupplierService
             .AsNoTracking()
             .Include(p => p.PurchaseItems)
                 .ThenInclude(i => i.Product)
+            .Include(p => p.PurchaseItems)
+                .ThenInclude(i => i.ProductVariant)
             .Where(p => p.SupplierId == id)
             .OrderByDescending(p => p.PurchaseDate)
             .ToListAsync();
@@ -41,14 +43,25 @@ public class SupplierService : ISupplierService
 
         var products = completed
             .SelectMany(p => p.PurchaseItems)
-            .GroupBy(i => i.ProductId)
-            .Select(g => new SupplierPurchasedProductDto
+            .GroupBy(i => new { i.ProductId, i.ProductVariantId })
+            .Select(g =>
             {
-                ProductId = g.Key,
-                ProductName = g.First().Product?.Name ?? string.Empty,
-                SKU = g.First().Product?.SKU ?? string.Empty,
-                ImageUrl = g.First().Product?.ImageUrl,
-                TotalQuantity = g.Sum(i => i.Quantity)
+                var first = g.First();
+                var variantName = first.VariantName ?? first.ProductVariant?.Name;
+                var sku = !string.IsNullOrWhiteSpace(first.VariantSKU)
+                    ? first.VariantSKU!
+                    : (first.ProductVariant?.SKU ?? first.Product?.SKU ?? string.Empty);
+
+                return new SupplierPurchasedProductDto
+                {
+                    ProductId = g.Key.ProductId,
+                    ProductVariantId = g.Key.ProductVariantId,
+                    ProductName = first.Product?.Name ?? string.Empty,
+                    VariantName = variantName,
+                    SKU = sku,
+                    ImageUrl = first.ProductVariant?.ImageUrl ?? first.Product?.ImageUrl,
+                    TotalQuantity = g.Sum(i => i.Quantity)
+                };
             })
             .OrderByDescending(p => p.TotalQuantity)
             .ToList();

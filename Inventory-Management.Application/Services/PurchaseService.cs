@@ -16,6 +16,7 @@ public class PurchaseService : IPurchaseService
     private readonly IGenericRepository<PurchaseItem> _purchaseItemRepository;
     private readonly IGenericRepository<Supplier> _supplierRepository;
     private readonly IGenericRepository<Product> _productRepository;
+    private readonly IGenericRepository<ProductVariant>? _variantRepository;
     private readonly IInventoryService _inventoryService;
     private readonly IUnitOfWork _unitOfWork;
     private readonly INotificationService _notificationService;
@@ -37,7 +38,8 @@ public class PurchaseService : IPurchaseService
         IGenericRepository<BottleTransaction> bottleTxRepo,
         Inventory_Management.Application.Interfaces.Services.ICurrentTenant currentTenant,
         IGenericRepository<Tenant> tenantRepo,
-        IBackgroundTaskQueue? taskQueue = null)
+        IBackgroundTaskQueue? taskQueue = null,
+        IGenericRepository<ProductVariant>? variantRepository = null)
     {
         _purchaseRepository = purchaseRepository;
         _purchaseItemRepository = purchaseItemRepository;
@@ -51,6 +53,7 @@ public class PurchaseService : IPurchaseService
         _currentTenant = currentTenant;
         _tenantRepo = tenantRepo;
         _taskQueue = taskQueue;
+        _variantRepository = variantRepository;
     }
 
     public async Task<PurchaseDto> GetByIdAsync(Guid id)
@@ -67,7 +70,12 @@ public class PurchaseService : IPurchaseService
             .Include(p => p.Supplier)
             .Include(p => p.PurchaseItems)
                 .ThenInclude(i => i.Product)
-                .ThenInclude(p => p.BottleType)
+                .ThenInclude(p => p!.BottleType)
+            .Include(p => p.PurchaseItems)
+                .ThenInclude(i => i.ProductVariant)
+                    .ThenInclude(v => v!.VariantAttributeValues.Where(l => !l.IsDeleted))
+                        .ThenInclude(l => l.VariantAttributeValue!)
+                            .ThenInclude(val => val.VariantAttribute)
             .OrderByDescending(p => p.PurchaseDate)
             .ToListAsync();
 
@@ -186,17 +194,43 @@ public class PurchaseService : IPurchaseService
             if (purchase.SupplierId.HasValue)
                 await RequireActiveSupplierAsync(purchase.SupplierId);
 
-                        foreach (var item in purchase.PurchaseItems)
+            foreach (var item in purchase.PurchaseItems)
             {
                 item.TotalCost = item.Quantity * item.UnitCost;
-                await _inventoryService.IncreaseStockAsync(
-                    item.ProductId,
-                    item.Quantity,
-                    InventoryTransactionType.Purchase,
-                    purchase.Id,
-                    "Purchase",
-                    $"Purchase {purchase.PurchaseNumber}",
-                    createdBy);
+                if (item.ProductVariantId.HasValue)
+                {
+                    await _inventoryService.IncreaseStockAsync(
+                        item.ProductId,
+                        item.ProductVariantId,
+                        item.Quantity,
+                        InventoryTransactionType.Purchase,
+                        purchase.Id,
+                        "Purchase",
+                        $"Purchase {purchase.PurchaseNumber} ({item.VariantName ?? item.VariantSKU})",
+                        createdBy);
+
+                    if (_variantRepository != null && item.UnitCost > 0)
+                    {
+                        var variant = item.ProductVariant ?? await _variantRepository.GetByIdAsync(item.ProductVariantId.Value);
+                        if (variant != null)
+                        {
+                            variant.PurchasePrice = item.UnitCost;
+                            variant.UpdatedAt = DateTime.UtcNow;
+                            await _variantRepository.UpdateAsync(variant);
+                        }
+                    }
+                }
+                else
+                {
+                    await _inventoryService.IncreaseStockAsync(
+                        item.ProductId,
+                        item.Quantity,
+                        InventoryTransactionType.Purchase,
+                        purchase.Id,
+                        "Purchase",
+                        $"Purchase {purchase.PurchaseNumber}",
+                        createdBy);
+                }
 
                 var isBottleManagementEnabled = false;
                 if (_currentTenant.TenantId.HasValue)
@@ -276,17 +310,32 @@ public class PurchaseService : IPurchaseService
 
             if (purchase.Status == PurchaseStatus.Completed)
             {
-                            foreach (var item in purchase.PurchaseItems)
-            {
-                item.TotalCost = item.Quantity * item.UnitCost;
-                await _inventoryService.DecreaseStockAsync(
-                    item.ProductId,
-                    item.Quantity,
-                    InventoryTransactionType.Adjustment, // or CancelPurchase if available
-                    purchase.Id,
-                    "Purchase Cancelled",
-                    $"Cancelled Purchase {purchase.PurchaseNumber}",
-                    createdBy);
+                foreach (var item in purchase.PurchaseItems)
+                {
+                    item.TotalCost = item.Quantity * item.UnitCost;
+                    if (item.ProductVariantId.HasValue)
+                    {
+                        await _inventoryService.DecreaseStockAsync(
+                            item.ProductId,
+                            item.ProductVariantId,
+                            item.Quantity,
+                            InventoryTransactionType.PurchaseReversal,
+                            purchase.Id,
+                            "Purchase Cancelled",
+                            $"Cancelled Purchase {purchase.PurchaseNumber} ({item.VariantName ?? item.VariantSKU})",
+                            createdBy);
+                    }
+                    else
+                    {
+                        await _inventoryService.DecreaseStockAsync(
+                            item.ProductId,
+                            item.Quantity,
+                            InventoryTransactionType.Adjustment,
+                            purchase.Id,
+                            "Purchase Cancelled",
+                            $"Cancelled Purchase {purchase.PurchaseNumber}",
+                            createdBy);
+                    }
 
                 var isBottleManagementEnabled = false;
                 if (_currentTenant.TenantId.HasValue)
@@ -377,16 +426,18 @@ public class PurchaseService : IPurchaseService
         return supplier;
     }
 
-    private async Task<List<(Product Product, PurchaseLineInputDto Line)>> ValidateLines(List<PurchaseLineInputDto> items)
+    private async Task<List<(Product Product, ProductVariant? Variant, PurchaseLineInputDto Line)>> ValidateLines(List<PurchaseLineInputDto> items)
     {
         if (items == null || items.Count == 0)
             throw new ArgumentException("A purchase must contain at least one item.");
 
-        var productIds = items.Select(i => i.ProductId).ToList();
-        if (productIds.Distinct().Count() != productIds.Count)
-            throw new ArgumentException("Duplicate products are not allowed on a purchase.");
+        var distinctLines = items
+            .Select(i => (i.ProductId, VariantId: i.ProductVariantId ?? Guid.Empty))
+            .ToList();
+        if (distinctLines.Distinct().Count() != distinctLines.Count)
+            throw new ArgumentException("Duplicate product/variant lines are not allowed on a purchase.");
 
-        var validated = new List<(Product, PurchaseLineInputDto)>();
+        var validated = new List<(Product, ProductVariant?, PurchaseLineInputDto)>();
         foreach (var line in items)
         {
             if (line.Quantity <= 0)
@@ -395,28 +446,70 @@ public class PurchaseService : IPurchaseService
             var product = await _productRepository.GetByIdAsync(line.ProductId)
                 ?? throw new KeyNotFoundException($"Product with ID {line.ProductId} was not found.");
 
-            if (product.Cost < 0)
+            ProductVariant? variant = null;
+            if (product.HasVariants)
+            {
+                if (!line.ProductVariantId.HasValue || line.ProductVariantId.Value == Guid.Empty)
+                    throw new ArgumentException($"Product '{product.Name}' requires a specific variant selection.");
+
+                if (_variantRepository == null)
+                    throw new InvalidOperationException("Variant repository is not configured.");
+
+                variant = await _variantRepository.Query()
+                    .Include(v => v.VariantAttributeValues.Where(l => !l.IsDeleted))
+                        .ThenInclude(l => l.VariantAttributeValue!)
+                            .ThenInclude(val => val.VariantAttribute)
+                    .FirstOrDefaultAsync(v => v.Id == line.ProductVariantId.Value && v.ProductId == product.Id)
+                    ?? throw new KeyNotFoundException($"Variant with ID {line.ProductVariantId} was not found for product '{product.Name}'.");
+
+                if (!variant.IsActive)
+                    throw new InvalidOperationException($"Variant '{product.Name} - {variant.Name}' is inactive and cannot be purchased.");
+            }
+            else if (line.ProductVariantId.HasValue && line.ProductVariantId.Value != Guid.Empty)
+            {
+                throw new ArgumentException($"Product '{product.Name}' does not support variants.");
+            }
+
+            if (line.UnitCost.HasValue && line.UnitCost.Value < 0)
+                throw new ArgumentException("Unit cost cannot be negative.");
+
+            if (!line.UnitCost.HasValue && ((variant != null ? (variant.PurchasePrice > 0 ? variant.PurchasePrice : variant.Cost) : product.Cost) < 0))
                 throw new InvalidOperationException($"Product '{product.Name}' has an invalid cost.");
 
-            validated.Add((product, line));
+            validated.Add((product, variant, line));
         }
 
         return validated;
     }
 
-    private static void ApplyLines(Purchase purchase, List<(Product Product, PurchaseLineInputDto Line)> lines)
+    private static void ApplyLines(Purchase purchase, List<(Product Product, ProductVariant? Variant, PurchaseLineInputDto Line)> lines)
     {
         decimal total = 0m;
-        foreach (var (product, line) in lines)
+        foreach (var (product, variant, line) in lines)
         {
-            var unitCost = product.Cost;
+            var defaultCost = variant != null
+                ? (variant.PurchasePrice > 0 ? variant.PurchasePrice : variant.Cost)
+                : product.Cost;
+            var unitCost = line.UnitCost ?? defaultCost;
             var totalCost = line.Quantity * unitCost;
             total += totalCost;
+
+            string? attrsJson = null;
+            if (variant != null)
+            {
+                var mappedVariant = ProductDtoMapper.MapVariant(variant);
+                attrsJson = ProductDtoMapper.SerializeAttributesSnapshot(mappedVariant.Attributes);
+            }
+
             purchase.PurchaseItems.Add(new PurchaseItem
             {
                 Id = Guid.NewGuid(),
                 PurchaseId = purchase.Id,
                 ProductId = product.Id,
+                ProductVariantId = variant?.Id,
+                VariantName = variant?.Name,
+                VariantSKU = variant?.SKU,
+                VariantAttributesJson = attrsJson,
                 Quantity = line.Quantity,
                 UnitCost = unitCost,
                 TotalCost = totalCost
@@ -461,7 +554,14 @@ public class PurchaseService : IPurchaseService
             PurchaseId = i.PurchaseId,
             ProductId = i.ProductId,
             ProductName = i.Product?.Name ?? string.Empty,
-            SKU = i.Product?.SKU ?? string.Empty,
+            ProductVariantId = i.ProductVariantId,
+            VariantName = i.VariantName ?? i.ProductVariant?.Name,
+            SKU = !string.IsNullOrWhiteSpace(i.VariantSKU)
+                ? i.VariantSKU!
+                : (i.ProductVariant?.SKU ?? i.Product?.SKU ?? string.Empty),
+            VariantAttributes = i.ProductVariant != null
+                ? ProductDtoMapper.MapVariant(i.ProductVariant).Attributes
+                : ProductDtoMapper.DeserializeAttributesSnapshot(i.VariantAttributesJson),
             Quantity = i.Quantity,
             IsReturnable = i.Product?.IsReturnable ?? false,
             BottleTypeId = i.Product?.BottleTypeId,

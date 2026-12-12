@@ -11,7 +11,13 @@ public class SaleItemConfiguration : IEntityTypeConfiguration<SaleItem>
         builder.HasKey(si => si.Id);
 
         builder.Property(si => si.ProductName)
-            .HasMaxLength(100);
+            .HasMaxLength(200);
+
+        builder.Property(si => si.VariantName)
+            .HasMaxLength(250);
+
+        builder.Property(si => si.VariantAttributesJson)
+            .HasMaxLength(2000);
 
         builder.Property(si => si.SKU)
             .HasMaxLength(100);
@@ -37,11 +43,17 @@ public class SaleItemConfiguration : IEntityTypeConfiguration<SaleItem>
             .OnDelete(DeleteBehavior.Cascade);
 
         builder.HasOne(si => si.Product)
-            .WithMany()
+            .WithMany(p => p.SaleItems)
             .HasForeignKey(si => si.ProductId)
             .OnDelete(DeleteBehavior.Restrict);
 
+        builder.HasOne(si => si.ProductVariant)
+            .WithMany(v => v.SaleItems)
+            .HasForeignKey(si => si.ProductVariantId)
+            .OnDelete(DeleteBehavior.Restrict);
+
         builder.HasIndex(si => si.ProductId);
+        builder.HasIndex(si => si.ProductVariantId);
         builder.HasIndex(si => si.SaleId);
     }
 }

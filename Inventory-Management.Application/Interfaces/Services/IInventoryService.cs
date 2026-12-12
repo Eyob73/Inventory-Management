@@ -15,6 +15,16 @@ public interface IInventoryService
         string? notes,
         string? createdBy);
 
+    Task IncreaseStockAsync(
+        Guid productId,
+        Guid? productVariantId,
+        int quantity,
+        InventoryTransactionType type,
+        Guid? referenceId,
+        string? referenceType,
+        string? notes,
+        string? createdBy);
+
     Task DecreaseStockAsync(
         Guid productId,
         int quantity,
@@ -24,8 +34,25 @@ public interface IInventoryService
         string? notes,
         string? createdBy);
 
+    Task DecreaseStockAsync(
+        Guid productId,
+        Guid? productVariantId,
+        int quantity,
+        InventoryTransactionType type,
+        Guid? referenceId,
+        string? referenceType,
+        string? notes,
+        string? createdBy);
+
     Task AdjustStockAsync(
         Guid productId,
+        int delta,
+        string? notes,
+        string? createdBy);
+
+    Task AdjustStockAsync(
+        Guid productId,
+        Guid? productVariantId,
         int delta,
         string? notes,
         string? createdBy);

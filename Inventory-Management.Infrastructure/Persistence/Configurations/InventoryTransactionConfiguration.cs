@@ -24,7 +24,14 @@ public class InventoryTransactionConfiguration : IEntityTypeConfiguration<Invent
         builder.Property(t => t.CreatedBy)
             .HasMaxLength(450);
 
+        builder.Property(t => t.VariantName)
+            .HasMaxLength(250);
+
+        builder.Property(t => t.VariantSKU)
+            .HasMaxLength(50);
+
         builder.HasIndex(t => t.ProductId);
+        builder.HasIndex(t => t.ProductVariantId);
         builder.HasIndex(t => t.CreatedAt);
         builder.HasIndex(t => t.ReferenceId);
         builder.HasIndex(t => t.Type);
@@ -33,6 +40,11 @@ public class InventoryTransactionConfiguration : IEntityTypeConfiguration<Invent
         builder.HasOne(t => t.Product)
             .WithMany(p => p.InventoryTransactions)
             .HasForeignKey(t => t.ProductId)
+            .OnDelete(DeleteBehavior.Restrict);
+
+        builder.HasOne(t => t.ProductVariant)
+            .WithMany(v => v.InventoryTransactions)
+            .HasForeignKey(t => t.ProductVariantId)
             .OnDelete(DeleteBehavior.Restrict);
     }
 }

@@ -76,7 +76,11 @@ public class StockMovementRowDto
 {
     public Guid Id { get; set; }
     public DateTime Date { get; set; }
+    public Guid ProductId { get; set; }
+    public Guid? ProductVariantId { get; set; }
     public string Product { get; set; } = string.Empty;
+    public string? VariantName { get; set; }
+    public string? SKU { get; set; }
     public string TransactionType { get; set; } = string.Empty;
     public int QuantityChange { get; set; }
     public int PreviousStock { get; set; }

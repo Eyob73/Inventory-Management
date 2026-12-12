@@ -32,6 +32,25 @@ public static class InventoryValuationHelper
         return fromPurchases.ToDictionary(x => x.ProductId, x => x.Cost);
     }
 
+    public static async Task<Dictionary<Guid, decimal>> GetVariantPurchaseUnitCostsAsync(
+        IGenericRepository<PurchaseItem>? purchaseItems,
+        CancellationToken cancellationToken = default)
+    {
+        if (purchaseItems == null)
+            return new Dictionary<Guid, decimal>();
+
+        var fromPurchases = await purchaseItems.Query().AsNoTracking()
+            .Where(pi => pi.Purchase != null
+                && pi.Purchase.Status == PurchaseStatus.Completed
+                && pi.ProductVariantId.HasValue
+                && pi.Quantity > 0)
+            .GroupBy(pi => pi.ProductVariantId!.Value)
+            .Select(g => new { VariantId = g.Key, Cost = g.Sum(x => x.TotalCost) / g.Sum(x => x.Quantity) })
+            .ToListAsync(cancellationToken);
+
+        return fromPurchases.ToDictionary(x => x.VariantId, x => x.Cost);
+    }
+
     /// <summary>
     /// Resolves unit cost for every product in the current tenant:
     /// weighted average of completed purchase costs, falling back to <see cref="Product.Cost"/>.

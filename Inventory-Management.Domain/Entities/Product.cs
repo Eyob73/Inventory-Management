@@ -15,6 +15,9 @@ public class Product : IMultiTenant, ISoftDelete
     public decimal Cost { get; set; }
     public int QuantityInStock { get; set; }
     public int MinimumStock { get; set; }
+    public int? MaximumStockLevel { get; set; }
+    public int ReorderLevel { get; set; }
+    public bool HasVariants { get; set; }
     public bool IsActive { get; set; } = true;
     public bool IsDeleted { get; set; }
     public DateTime? DeletedAt { get; set; }
@@ -31,6 +34,8 @@ public class Product : IMultiTenant, ISoftDelete
     public Guid? SupplierId { get; set; }
     public Supplier? Supplier { get; set; }
 
+    public ICollection<ProductVariant> Variants { get; set; } = new List<ProductVariant>();
     public ICollection<PurchaseItem> PurchaseItems { get; set; } = new List<PurchaseItem>();
+    public ICollection<SaleItem> SaleItems { get; set; } = new List<SaleItem>();
     public ICollection<InventoryTransaction> InventoryTransactions { get; set; } = new List<InventoryTransaction>();
 }

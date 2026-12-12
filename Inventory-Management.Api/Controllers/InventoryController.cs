@@ -57,7 +57,7 @@ public class InventoryController : ControllerBase
         try
         {
             var userId = User.FindFirstValue(ClaimTypes.NameIdentifier);
-            await _inventoryService.AdjustStockAsync(dto.ProductId, dto.Quantity, dto.Notes, userId);
+            await _inventoryService.AdjustStockAsync(dto.ProductId, dto.ProductVariantId, dto.Quantity, dto.Notes, userId);
             var stock = await _inventoryService.GetProductStockAsync(dto.ProductId);
             return Ok(stock);
         }
