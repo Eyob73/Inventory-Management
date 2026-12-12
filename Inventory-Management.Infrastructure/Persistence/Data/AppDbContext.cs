@@ -12,11 +12,17 @@ namespace Inventory_Management.Infrastructure.Persistence.Data;
 public class AppDbContext : IdentityDbContext<AppUser>
 {
     private readonly ICurrentTenant? _currentTenant;
+    private readonly HashSet<object> _permanentDeleteEntities = new(ReferenceEqualityComparer.Instance);
 
     public AppDbContext(DbContextOptions<AppDbContext> options, ICurrentTenant? currentTenant = null)
         : base(options)
     {
         _currentTenant = currentTenant;
+    }
+
+    public void MarkForPermanentDelete<TEntity>(TEntity entity) where TEntity : class
+    {
+        _permanentDeleteEntities.Add(entity);
     }
 
     public DbSet<Tenant> Tenants { get; set; }
@@ -140,8 +146,10 @@ public class AppDbContext : IdentityDbContext<AppUser>
                 }
             }
 
-            // Convert hard-delete to soft-delete for ISoftDelete entities
-            if (entry.State == EntityState.Deleted && entry.Entity is ISoftDelete softDeleteEntity)
+            // Convert hard-delete to soft-delete for ISoftDelete entities unless explicitly marked for permanent deletion
+            if (entry.State == EntityState.Deleted
+                && entry.Entity is ISoftDelete softDeleteEntity
+                && !_permanentDeleteEntities.Remove(entry.Entity))
             {
                 entry.State = EntityState.Modified;
                 softDeleteEntity.IsDeleted = true;

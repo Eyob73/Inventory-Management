@@ -13,11 +13,12 @@ public interface IProductVariantService
     Task<ProductVariantDto> CreateVariantAsync(CreateProductVariantDto dto, CancellationToken cancellationToken = default);
     Task<ProductVariantDto> UpdateVariantAsync(UpdateProductVariantDto dto, CancellationToken cancellationToken = default);
     Task<ProductVariantDto> SetActiveStatusAsync(Guid variantId, bool isActive, CancellationToken cancellationToken = default);
-    Task DeleteVariantAsync(Guid variantId, CancellationToken cancellationToken = default);
+    Task<DeleteVariantResultDto> DeleteVariantAsync(Guid variantId, string? performedBy = null, CancellationToken cancellationToken = default);
 
     /// <summary>
     /// Synchronizes all variants and attribute values for a product inside an active transaction,
-    /// preserving existing variant IDs and transaction history, preventing deletion of variants with history,
+    /// preserving existing variant IDs and transaction history, safely archiving (soft-deleting) removed variants
+    /// with transaction history while permanently deleting unreferenced variants,
     /// validating SKU/Barcode/Combination uniqueness, recording opening stock movements, and keeping
     /// Product.QuantityInStock synchronized with total non-deleted variant stock.
     /// </summary>

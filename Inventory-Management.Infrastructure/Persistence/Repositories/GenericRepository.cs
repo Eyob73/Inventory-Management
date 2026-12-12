@@ -56,6 +56,19 @@ public class GenericRepository<T> : IGenericRepository<T> where T : class
             _dbSet.Remove(entity);
     }
 
+    public async Task HardDeleteAsync(Guid id)
+    {
+        var entity = await GetByIdAsync(id);
+        if (entity != null)
+        {
+            if (_context is AppDbContext appDb)
+            {
+                appDb.MarkForPermanentDelete(entity);
+            }
+            _dbSet.Remove(entity);
+        }
+    }
+
     public async Task SoftDeleteAsync(Guid id)
     {
         var entity = await GetByIdAsync(id);

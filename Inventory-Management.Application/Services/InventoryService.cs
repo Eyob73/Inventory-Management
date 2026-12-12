@@ -256,25 +256,36 @@ public class InventoryService : IInventoryService
         string? variantSku = null;
         Guid? resolvedVariantId = null;
 
-        if (product.HasVariants)
-        {
-            if (!productVariantId.HasValue || productVariantId.Value == Guid.Empty)
-            {
-                throw new InvalidOperationException(
-                    $"Product '{product.Name}' uses variants. Please specify a product variant.");
-            }
+        bool isReversal = type == InventoryTransactionType.SaleReturn
+            || type == InventoryTransactionType.PurchaseReversal;
 
+        if (productVariantId.HasValue && productVariantId.Value != Guid.Empty && (product.HasVariants || isReversal))
+        {
             if (_variantRepository == null)
             {
                 throw new InvalidOperationException("Variant repository is not configured.");
             }
 
             var productVariants = await _variantRepository.Query()
-                .Where(v => v.ProductId == product.Id)
+                .Where(v => v.ProductId == product.Id && !v.IsDeleted)
                 .ToListAsync();
 
-            var variant = productVariants.FirstOrDefault(v => v.Id == productVariantId.Value)
-                ?? throw new KeyNotFoundException($"Variant with ID {productVariantId} was not found for product '{product.Name}'.");
+            var variant = productVariants.FirstOrDefault(v => v.Id == productVariantId.Value);
+            if (variant == null && isReversal)
+            {
+                var tenantId = _currentTenant?.TenantId ?? product.TenantId;
+                variant = await _variantRepository.Query()
+                    .IgnoreQueryFilters()
+                    .FirstOrDefaultAsync(v =>
+                        v.Id == productVariantId.Value
+                        && v.ProductId == product.Id
+                        && (!tenantId.HasValue || v.TenantId == tenantId));
+            }
+
+            if (variant == null)
+            {
+                throw new KeyNotFoundException($"Variant with ID {productVariantId} was not found for product '{product.Name}'.");
+            }
 
             previous = variant.StockQuantity;
             next = previous + delta;
@@ -289,9 +300,17 @@ public class InventoryService : IInventoryService
             variant.UpdatedAt = DateTime.UtcNow;
             await _variantRepository.UpdateAsync(variant);
 
-            // Keep parent aggregated stock strictly synchronized with all non-deleted variants
-            // (summing loaded tracked entities ensures accuracy across multi-line purchases/sales in one transaction)
-            product.QuantityInStock = productVariants.Sum(v => v.StockQuantity);
+            // Keep parent aggregated stock synchronized with active/non-deleted variants,
+            // or adjust simple product stock if variants were later disabled on this product.
+            if (product.HasVariants)
+            {
+                product.QuantityInStock = productVariants.Where(v => !v.IsDeleted).Sum(v => v.StockQuantity);
+            }
+            else
+            {
+                product.QuantityInStock = Math.Max(0, product.QuantityInStock + delta);
+            }
+
             product.UpdatedAt = DateTime.UtcNow;
             await _productRepository.UpdateAsync(product);
 
@@ -300,6 +319,11 @@ public class InventoryService : IInventoryService
             variantSku = variant.SKU;
             displayName = $"{product.Name} ({variant.Name})";
             threshold = ProductDtoMapper.GetEffectiveLowStockThreshold(variant, tenantThreshold);
+        }
+        else if (product.HasVariants)
+        {
+            throw new InvalidOperationException(
+                $"Product '{product.Name}' uses variants. Please specify a product variant.");
         }
         else
         {

@@ -84,7 +84,10 @@ public class ProductVariantTests
         return (db, tenantCtx, categoryId, supplierId);
     }
 
-    private static ProductVariantService CreateVariantService(AppDbContext db, ICurrentTenant tenant)
+    private static ProductVariantService CreateVariantService(
+        AppDbContext db,
+        ICurrentTenant tenant,
+        INotificationService? notificationService = null)
         => new(
             new GenericRepository<Product>(db),
             new GenericRepository<ProductVariant>(db),
@@ -98,7 +101,8 @@ public class ProductVariantTests
             new TestUnitOfWork(db),
             Mock.Of<IFileStorageService>(),
             NullLogger<ProductVariantService>.Instance,
-            tenant);
+            tenant,
+            notificationService);
 
     private static CreateProductCommandHandler CreateProductHandler(AppDbContext db, ICurrentTenant tenant)
         => new(
@@ -363,7 +367,7 @@ public class ProductVariantTests
     }
 
     [Fact]
-    public async Task EditProductAndVariants_PreservesIdsBlocksDeleteWithHistoryAndAllowsDeactivation()
+    public async Task EditProductAndVariants_PreservesIdsArchivesWithHistoryPermanentlyDeletesUnusedAndAllowsDeactivation()
     {
         var (db, tenant, catId, supId) = CreateTestContext();
         var createHandler = CreateProductHandler(db, tenant);
@@ -397,10 +401,8 @@ public class ProductVariantTests
             Items = [new CreateSaleItemDto { ProductId = shirt.Id, ProductVariantId = shoe40.Id, Quantity = 1, UnitPrice = 2500m }]
         }, "cashier-1", "Cashier");
 
-        // Deleting shoe40 must fail because it has transaction history
-        await Assert.ThrowsAsync<InvalidOperationException>(() => variantSvc.DeleteVariantAsync(shoe40.Id));
-
-        // Updating product keeping shoe40, removing unused shoe41, and adding shoe42 must preserve shoe40's ID & 9 stock
+        // Updating product keeping shoe40, removing unused shoe41 (no history), and adding shoe42
+        // must preserve shoe40's ID & 9 stock, and permanently delete unused shoe41.
         var updated = await updateHandler.Handle(new UpdateProductCommand(new UpdateProductDto
         {
             Id = shirt.Id,
@@ -433,6 +435,17 @@ public class ProductVariantTests
         Assert.False(updatedShoe40.IsActive);
         Assert.Equal(17, updated.QuantityInStock); // 9 + 8
         Assert.DoesNotContain(updated.Variants, v => v.Id == shoe41.Id);
+        Assert.Null(await db.ProductVariants.IgnoreQueryFilters().FirstOrDefaultAsync(v => v.Id == shoe41.Id));
+
+        // Removing shoe40 (with sale history) via DeleteVariantAsync must safely soft-delete/archive it
+        var removeResult = await variantSvc.DeleteVariantAsync(shoe40.Id, "admin@test.et");
+        Assert.True(removeResult.SoftDeleted);
+        Assert.False(removeResult.PermanentlyDeleted);
+        var archivedShoe40 = await db.ProductVariants.IgnoreQueryFilters().FirstOrDefaultAsync(v => v.Id == shoe40.Id);
+        Assert.NotNull(archivedShoe40);
+        Assert.True(archivedShoe40!.IsDeleted);
+        Assert.False(archivedShoe40.IsActive);
+        Assert.NotNull(archivedShoe40.DeletedAt);
     }
 
     [Fact]
@@ -715,5 +728,252 @@ public class ProductVariantTests
         var searchA = await svcA.SearchAsync(new ProductVariantSearchFilterDto());
         Assert.Single(searchA.Items);
         Assert.Equal(prodA.Variants.Single().Id, searchA.Items[0].Id);
+    }
+
+    [Fact]
+    public async Task RemoveVariants_SupportsNoHistorySalesPurchaseAndMovementHistory_WhilePreservingTransactionsAndBlockingReuse()
+    {
+        var (db, tenant, catId, supId) = CreateTestContext();
+        var notifications = new List<Inventory_Management.Application.DTOs.Notification.NotificationDto>();
+        var notificationMock = new Mock<INotificationService>();
+        notificationMock
+            .Setup(n => n.SendToRolesAsync(It.IsAny<IEnumerable<string>>(), It.IsAny<Inventory_Management.Application.DTOs.Notification.NotificationDto>(), It.IsAny<CancellationToken>()))
+            .Callback<IEnumerable<string>, Inventory_Management.Application.DTOs.Notification.NotificationDto, CancellationToken>((_, dto, _) => notifications.Add(dto))
+            .Returns(Task.CompletedTask);
+
+        var createHandler = CreateProductHandler(db, tenant);
+        var barcodeHandler = new GetProductByBarcodeQueryHandler(
+            new GenericRepository<Product>(db),
+            new GenericRepository<ProductVariant>(db),
+            new GenericRepository<Tenant>(db),
+            tenant);
+        var variantSvc = CreateVariantService(db, tenant, notificationMock.Object);
+        var invSvc = CreateInventoryService(db, tenant);
+        var purchaseSvc = CreatePurchaseService(db, tenant, invSvc);
+        var saleSvc = CreateSaleService(db, tenant, invSvc);
+        var reportSvc = CreateReportService(db, tenant);
+
+        var created = await createHandler.Handle(new CreateProductCommand(new CreateProductDto
+        {
+            Name = "Fashion Shirt",
+            SKU = "FS001",
+            CategoryId = catId,
+            SupplierId = supId,
+            HasVariants = true,
+            VariantsJson = JsonSerializer.Serialize(new List<UpsertProductVariantItemDto>
+            {
+                new() { Name = "S", SKU = "FS001-S", Barcode = "FS-BC-S", Price = 500m, Cost = 300m, StockQuantity = 5, Attributes = [new() { AttributeName = "Size", Value = "S" }] },
+                new() { Name = "M", SKU = "FS001-M", Barcode = "FS-BC-M", Price = 520m, Cost = 310m, StockQuantity = 0, Attributes = [new() { AttributeName = "Size", Value = "M" }] },
+                new() { Name = "L", SKU = "FS001-L", Barcode = "FS-BC-L", Price = 540m, Cost = 320m, StockQuantity = 0, Attributes = [new() { AttributeName = "Size", Value = "L" }] },
+                new() { Name = "XL", SKU = "FS001-XL", Barcode = "FS-BC-XL", Price = 560m, Cost = 330m, StockQuantity = 0, Attributes = [new() { AttributeName = "Size", Value = "XL" }] }
+            })
+        }), CancellationToken.None);
+
+        var vSales = created.Variants.Single(v => v.SKU == "FS001-S");      // will have sales history
+        var vPurchase = created.Variants.Single(v => v.SKU == "FS001-M");   // will have purchase history
+        var vMovement = created.Variants.Single(v => v.SKU == "FS001-L");   // will have stock movement history
+        var vUnused = created.Variants.Single(v => v.SKU == "FS001-XL");    // no history at all
+
+        // 1. Sales history on FS001-S
+        var sale = await saleSvc.CreateSaleAsync(new CreateSaleDto
+        {
+            PaymentMethod = "Cash",
+            AmountReceived = 1000m,
+            Items = [new CreateSaleItemDto { ProductId = created.Id, ProductVariantId = vSales.Id, Quantity = 2, UnitPrice = 500m }]
+        }, "cashier-1", "Cashier");
+
+        // 2. Purchase history on FS001-M
+        var po = await purchaseSvc.AddAsync(new CreatePurchaseDto
+        {
+            SupplierId = supId,
+            Items = [new() { ProductId = created.Id, ProductVariantId = vPurchase.Id, Quantity = 4, UnitCost = 305m }]
+        }, "manager-1");
+        await purchaseSvc.CompleteAsync(po.Id, "manager-1");
+
+        // 3. Stock movement adjustment on FS001-L
+        await invSvc.AdjustStockAsync(created.Id, vMovement.Id, 6, "Count correction", "manager-1");
+
+        var filter = new ReportFilterDto { StartDate = DateTime.UtcNow.AddDays(-1), EndDate = DateTime.UtcNow.AddDays(1) };
+        var baselineSalesReport = await reportSvc.GetSalesAsync(filter);
+        var baselinePurchaseReport = await reportSvc.GetPurchasesAsync(filter);
+        var baselineProfitReport = await reportSvc.GetProfitAsync(filter);
+        var baselineProductPerf = await reportSvc.GetProductsAsync(filter);
+
+        // Remove variant with NO transaction history -> permanently deleted
+        var resUnused = await variantSvc.DeleteVariantAsync(vUnused.Id, "admin@test.et");
+        Assert.True(resUnused.PermanentlyDeleted);
+        Assert.False(resUnused.SoftDeleted);
+        Assert.Null(await db.ProductVariants.IgnoreQueryFilters().FirstOrDefaultAsync(v => v.Id == vUnused.Id));
+
+        // Remove variants WITH sales, purchase, and stock movement history -> soft-deleted/archived
+        var resSales = await variantSvc.DeleteVariantAsync(vSales.Id, "admin@test.et");
+        var resPurchase = await variantSvc.DeleteVariantAsync(vPurchase.Id, "admin@test.et");
+        var resMovement = await variantSvc.DeleteVariantAsync(vMovement.Id, "admin@test.et");
+
+        Assert.All([resSales, resPurchase, resMovement], r =>
+        {
+            Assert.True(r.SoftDeleted);
+            Assert.False(r.PermanentlyDeleted);
+        });
+
+        // Verify archived flags & preserved rows
+        foreach (var archivedId in new[] { vSales.Id, vPurchase.Id, vMovement.Id })
+        {
+            var archived = await db.ProductVariants.IgnoreQueryFilters().FirstOrDefaultAsync(v => v.Id == archivedId);
+            Assert.NotNull(archived);
+            Assert.True(archived!.IsDeleted);
+            Assert.False(archived.IsActive);
+            Assert.NotNull(archived.DeletedAt);
+        }
+
+        // Verify audit trail notifications were emitted
+        Assert.Contains(notifications, n => n.Title == "Variant Deleted" && n.Message.Contains("FS001-XL"));
+        Assert.Contains(notifications, n => n.Title == "Variant Archived" && n.Message.Contains("FS001-S"));
+
+        // Removed variants cannot be selected for new sales, purchases, adjustments, or barcode lookup
+        await Assert.ThrowsAsync<KeyNotFoundException>(() => barcodeHandler.Handle(new GetProductByBarcodeQuery("FS-BC-S"), CancellationToken.None));
+        await Assert.ThrowsAsync<KeyNotFoundException>(() => variantSvc.GetByIdAsync(vSales.Id));
+        await Assert.ThrowsAsync<KeyNotFoundException>(() => saleSvc.CreateSaleAsync(new CreateSaleDto
+        {
+            PaymentMethod = "Cash",
+            AmountReceived = 500m,
+            Items = [new CreateSaleItemDto { ProductId = created.Id, ProductVariantId = vSales.Id, Quantity = 1, UnitPrice = 500m }]
+        }, "cashier-1", "Cashier"));
+        await Assert.ThrowsAsync<KeyNotFoundException>(() => purchaseSvc.AddAsync(new CreatePurchaseDto
+        {
+            SupplierId = supId,
+            Items = [new() { ProductId = created.Id, ProductVariantId = vPurchase.Id, Quantity = 1, UnitCost = 300m }]
+        }, "manager-1"));
+        await Assert.ThrowsAsync<KeyNotFoundException>(() => invSvc.AdjustStockAsync(created.Id, vMovement.Id, 1, "Should fail", "admin-1"));
+
+        // Historical transactions remain readable with exact variant name, SKU, price/cost
+        var loadedSale = await saleSvc.GetByIdAsync(sale.Id);
+        var saleLine = Assert.Single(loadedSale.Items);
+        Assert.Equal("S", saleLine.VariantName);
+        Assert.Equal("FS001-S", saleLine.SKU);
+        Assert.Equal(500m, saleLine.UnitPrice);
+
+        var loadedPo = await purchaseSvc.GetByIdAsync(po.Id);
+        var poLine = Assert.Single(loadedPo.Items);
+        Assert.Equal("M", poLine.VariantName);
+        Assert.Equal("FS001-M", poLine.SKU);
+        Assert.Equal(305m, poLine.UnitCost);
+
+        var movements = await reportSvc.GetStockMovementsAsync(filter);
+        Assert.Contains(movements.Table.Items, m => m.SKU == "FS001-L" && m.VariantName == "L" && m.QuantityChange == 6);
+
+        // Financial reports remain unchanged
+        var afterSalesReport = await reportSvc.GetSalesAsync(filter);
+        var afterPurchaseReport = await reportSvc.GetPurchasesAsync(filter);
+        var afterProfitReport = await reportSvc.GetProfitAsync(filter);
+        var afterProductPerf = await reportSvc.GetProductsAsync(filter);
+
+        Assert.Equal(baselineSalesReport.Summary.TotalSalesAmount, afterSalesReport.Summary.TotalSalesAmount);
+        Assert.Equal(baselinePurchaseReport.Summary.TotalPurchaseAmount, afterPurchaseReport.Summary.TotalPurchaseAmount);
+        Assert.Equal(baselineProfitReport.TotalRevenue, afterProfitReport.TotalRevenue);
+        Assert.Equal(baselineProfitReport.TotalCogs, afterProfitReport.TotalCogs);
+        Assert.Equal(baselineProfitReport.GrossProfit, afterProfitReport.GrossProfit);
+        Assert.Equal(
+            baselineProductPerf.TopSellingVariants.First(v => v.SKU == "FS001-S").UnitsSold,
+            afterProductPerf.TopSellingVariants.First(v => v.SKU == "FS001-S").UnitsSold);
+
+        // Historical sales return & purchase reversal still succeed safely against archived variants
+        await saleSvc.CancelSaleAsync(sale.Id, "manager-1", "Manager");
+        var cancelledSale = await saleSvc.GetByIdAsync(sale.Id);
+        Assert.Equal("Cancelled", cancelledSale.Status);
+    }
+
+    [Fact]
+    public async Task DisableVariantsOnEdit_ArchivesVariantWithHistoryAndPreservesReports()
+    {
+        var (db, tenant, catId, supId) = CreateTestContext();
+        var notifications = new List<Inventory_Management.Application.DTOs.Notification.NotificationDto>();
+        var notificationMock = new Mock<INotificationService>();
+        notificationMock
+            .Setup(n => n.SendToRolesAsync(It.IsAny<IEnumerable<string>>(), It.IsAny<Inventory_Management.Application.DTOs.Notification.NotificationDto>(), It.IsAny<CancellationToken>()))
+            .Callback<IEnumerable<string>, Inventory_Management.Application.DTOs.Notification.NotificationDto, CancellationToken>((_, dto, _) => notifications.Add(dto))
+            .Returns(Task.CompletedTask);
+
+        var variantSvc = CreateVariantService(db, tenant, notificationMock.Object);
+        var createHandler = CreateProductHandler(db, tenant);
+        var updateHandler = new UpdateProductCommandHandler(
+            new GenericRepository<Product>(db),
+            new GenericRepository<BottleType>(db),
+            new TestUnitOfWork(db),
+            Mock.Of<IFileStorageService>(),
+            new GenericRepository<Category>(db),
+            new GenericRepository<Supplier>(db),
+            Mock.Of<INotificationService>(),
+            Mock.Of<IBackgroundTaskQueue>(),
+            tenant,
+            variantSvc,
+            new GenericRepository<ProductVariant>(db));
+        var invSvc = CreateInventoryService(db, tenant);
+        var saleSvc = CreateSaleService(db, tenant, invSvc);
+        var reportSvc = CreateReportService(db, tenant);
+
+        var prod = await createHandler.Handle(new CreateProductCommand(new CreateProductDto
+        {
+            Name = "Polo Shirt",
+            SKU = "FS001",
+            Price = 500m,
+            Cost = 200m,
+            CategoryId = catId,
+            SupplierId = supId,
+            HasVariants = true,
+            VariantsJson = JsonSerializer.Serialize(new List<UpsertProductVariantItemDto>
+            {
+                new() { Name = "S", SKU = "FS001-S", Price = 500m, Cost = 250m, StockQuantity = 10, Attributes = [new() { AttributeName = "Size", Value = "S" }] },
+                new() { Name = "M", SKU = "FS001-M", Price = 500m, Cost = 250m, StockQuantity = 0, Attributes = [new() { AttributeName = "Size", Value = "M" }] }
+            })
+        }), CancellationToken.None);
+
+        var varS = prod.Variants.Single(v => v.SKU == "FS001-S");
+        var varM = prod.Variants.Single(v => v.SKU == "FS001-M");
+
+        // Record sale against 'S' (FS001-S)
+        await saleSvc.CreateSaleAsync(new CreateSaleDto
+        {
+            PaymentMethod = "Cash",
+            AmountReceived = 1000m,
+            Items = [new CreateSaleItemDto { ProductId = prod.Id, ProductVariantId = varS.Id, Quantity = 2, UnitPrice = 500m }]
+        }, "cashier-1", "Cashier");
+
+        var filter = new ReportFilterDto { StartDate = DateTime.UtcNow.AddDays(-1), EndDate = DateTime.UtcNow.AddDays(1) };
+        var profitBefore = await reportSvc.GetProfitAsync(filter);
+
+        // User disables variants on product edit (previously threw "Cannot disable variants because variant 'S' (FS001-S) has transaction history.")
+        var updated = await updateHandler.Handle(new UpdateProductCommand(new UpdateProductDto
+        {
+            Id = prod.Id,
+            Name = "Polo Shirt",
+            SKU = "FS001",
+            Price = 500m,
+            Cost = 250m,
+            CategoryId = catId,
+            SupplierId = supId,
+            HasVariants = false,
+            IsActive = true,
+            VariantsJson = "[]"
+        }, "manager@test.et"), CancellationToken.None);
+
+        Assert.False(updated.HasVariants);
+        Assert.Empty(updated.Variants);
+        Assert.Equal(8, updated.QuantityInStock); // Existing remaining stock preserved on simple product
+
+        // FS001-S (with history) is archived/soft-deleted; FS001-M (no history) is permanently deleted
+        var archivedS = await db.ProductVariants.IgnoreQueryFilters().FirstOrDefaultAsync(v => v.Id == varS.Id);
+        Assert.NotNull(archivedS);
+        Assert.True(archivedS!.IsDeleted);
+        Assert.False(archivedS.IsActive);
+        Assert.Null(await db.ProductVariants.IgnoreQueryFilters().FirstOrDefaultAsync(v => v.Id == varM.Id));
+
+        // Financial reports preserve archived variant's exact cost (250 * 2 = 500 COGS)
+        var profitAfter = await reportSvc.GetProfitAsync(filter);
+        Assert.Equal(profitBefore.TotalRevenue, profitAfter.TotalRevenue);
+        Assert.Equal(profitBefore.TotalCogs, profitAfter.TotalCogs);
+        Assert.Equal(profitBefore.GrossProfit, profitAfter.GrossProfit);
+
+        Assert.Contains(notifications, n => n.Title == "Product Variants Removed" && n.Message.Contains("FS001-S") && n.Message.Contains("FS001-M"));
     }
 }

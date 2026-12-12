@@ -1,3 +1,4 @@
+using System.Security.Claims;
 using Inventory_Management.Application.DTOs.Common;
 using Inventory_Management.Application.DTOs.Product;
 using Inventory_Management.Application.Features.Products.Commands;
@@ -120,7 +121,11 @@ public class ProductsController : ControllerBase
 
         try
         {
-            var updated = await _sender.Send(new UpdateProductCommand(dto), cancellationToken);
+            var performedBy = User?.FindFirstValue(ClaimTypes.Name)
+                ?? User?.Identity?.Name
+                ?? User?.FindFirstValue(ClaimTypes.Email)
+                ?? User?.FindFirstValue(ClaimTypes.NameIdentifier);
+            var updated = await _sender.Send(new UpdateProductCommand(dto, performedBy), cancellationToken);
             return Ok(updated);
         }
         catch (ArgumentException ex)
