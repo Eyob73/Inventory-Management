@@ -1,7 +1,8 @@
-using System.Linq.Expressions;
+using Inventory_Management.Application.Common;
 using Inventory_Management.Application.DTOs.Common;
 using Inventory_Management.Application.DTOs.Product;
 using Inventory_Management.Application.Interfaces.Repositories;
+using Inventory_Management.Application.Interfaces.Services;
 using Inventory_Management.Application.Services;
 using Inventory_Management.Domain.Entities;
 using MediatR;
@@ -15,20 +16,37 @@ public class GetPagedProductsQueryHandler : IRequestHandler<GetPagedProductsQuer
 {
     private readonly IGenericRepository<Product> _productRepository;
     private readonly IGenericRepository<PurchaseItem>? _purchaseItemRepository;
+    private readonly IGenericRepository<ProductVariant>? _variantRepository;
+    private readonly IGenericRepository<Tenant>? _tenantRepository;
+    private readonly ICurrentTenant? _currentTenant;
 
     public GetPagedProductsQueryHandler(
         IGenericRepository<Product> productRepository,
-        IGenericRepository<PurchaseItem>? purchaseItemRepository = null)
+        IGenericRepository<PurchaseItem>? purchaseItemRepository = null,
+        IGenericRepository<ProductVariant>? variantRepository = null,
+        IGenericRepository<Tenant>? tenantRepository = null,
+        ICurrentTenant? currentTenant = null)
     {
         _productRepository = productRepository;
         _purchaseItemRepository = purchaseItemRepository;
+        _variantRepository = variantRepository;
+        _tenantRepository = tenantRepository;
+        _currentTenant = currentTenant;
     }
 
     public async Task<PagedResponse<ProductDto>> Handle(GetPagedProductsQuery query, CancellationToken cancellationToken)
     {
         var request = query.Request;
+        var tenantThreshold = 10;
+        if (_tenantRepository != null && _currentTenant?.TenantId != null)
+        {
+            tenantThreshold = await _tenantRepository.Query()
+                .AsNoTracking()
+                .Where(t => t.Id == _currentTenant.TenantId.Value)
+                .Select(t => (int?)t.LowStockThreshold)
+                .FirstOrDefaultAsync(cancellationToken) ?? 10;
+        }
 
-        Expression<Func<Product, bool>>? predicate = null;
         var search = request.Search?.Trim().ToLower();
         var hasSearch = !string.IsNullOrWhiteSpace(search);
         var hasCategory = request.CategoryId.HasValue && request.CategoryId.Value != Guid.Empty;
@@ -36,73 +54,116 @@ public class GetPagedProductsQueryHandler : IRequestHandler<GetPagedProductsQuer
         var filterLowStock = request.Status == 1;
         var filterOutOfStock = request.Status == 2;
 
-        predicate = p =>
-            (!hasSearch || p.Name.ToLower().Contains(search!) || p.SKU.ToLower().Contains(search!) || (p.Barcode != null && p.Barcode.ToLower().Contains(search!)) || (p.Description != null && p.Description.ToLower().Contains(search!)))
-            && (!hasCategory || p.CategoryId == catId)
-            && (!filterLowStock || (p.QuantityInStock > 0 && p.QuantityInStock <= 15))
-            && (!filterOutOfStock || p.QuantityInStock <= 0);
+        IQueryable<Product> baseQuery = _productRepository.Query()
+            .AsNoTracking()
+            .Include(p => p.Variants.Where(v => !v.IsDeleted))
+                .ThenInclude(v => v.VariantAttributeValues.Where(l => !l.IsDeleted))
+                    .ThenInclude(l => l.VariantAttributeValue!)
+                        .ThenInclude(val => val.VariantAttribute);
 
-        Func<IQueryable<Product>, IOrderedQueryable<Product>>? orderBy = request.OrderBy switch
+        baseQuery = baseQuery.Where(p =>
+            (!hasSearch
+                || p.Name.ToLower().Contains(search!)
+                || p.SKU.ToLower().Contains(search!)
+                || (p.Barcode != null && p.Barcode.ToLower().Contains(search!))
+                || (p.Description != null && p.Description.ToLower().Contains(search!))
+                || p.Variants.Any(v => !v.IsDeleted && (
+                    v.Name.ToLower().Contains(search!)
+                    || v.SKU.ToLower().Contains(search!)
+                    || (v.Barcode != null && v.Barcode.ToLower().Contains(search!)))))
+            && (!hasCategory || p.CategoryId == catId)
+            && (!filterLowStock || (!p.HasVariants
+                ? p.QuantityInStock > 0 && p.QuantityInStock <= 15
+                : p.Variants.Any(v => !v.IsDeleted && v.StockQuantity > 0 && v.StockQuantity <= (v.ReorderLevel > 0 || v.MinimumStockLevel > 0 ? Math.Max(v.MinimumStockLevel, v.ReorderLevel) : tenantThreshold))))
+            && (!filterOutOfStock || (!p.HasVariants
+                ? p.QuantityInStock <= 0
+                : p.Variants.Where(v => !v.IsDeleted).Sum(v => v.StockQuantity) <= 0
+                    || p.Variants.Any(v => !v.IsDeleted && v.IsActive && v.StockQuantity <= 0))));
+
+        baseQuery = request.OrderBy switch
         {
-            "sku" => q => request.Descending ? q.OrderByDescending(p => p.SKU) : q.OrderBy(p => p.SKU),
-            "price" => q => request.Descending ? q.OrderByDescending(p => p.Price) : q.OrderBy(p => p.Price),
-            "quantityInStock" => q => request.Descending ? q.OrderByDescending(p => p.QuantityInStock) : q.OrderBy(p => p.QuantityInStock),
-            "createdAt" => q => request.Descending ? q.OrderByDescending(p => p.CreatedAt) : q.OrderBy(p => p.CreatedAt),
-            _ => q => request.Descending ? q.OrderByDescending(p => p.Name) : q.OrderBy(p => p.Name)
+            "sku" => request.Descending ? baseQuery.OrderByDescending(p => p.SKU) : baseQuery.OrderBy(p => p.SKU),
+            "price" => request.Descending ? baseQuery.OrderByDescending(p => p.Price) : baseQuery.OrderBy(p => p.Price),
+            "quantityInStock" => request.Descending ? baseQuery.OrderByDescending(p => p.QuantityInStock) : baseQuery.OrderBy(p => p.QuantityInStock),
+            "createdAt" => request.Descending ? baseQuery.OrderByDescending(p => p.CreatedAt) : baseQuery.OrderBy(p => p.CreatedAt),
+            _ => request.Descending ? baseQuery.OrderByDescending(p => p.Name) : baseQuery.OrderBy(p => p.Name)
         };
 
-        var (items, totalCount) = await _productRepository.GetPagedAsync(request.Page, request.PageSize, predicate, orderBy);
+        var totalCount = await baseQuery.CountAsync(cancellationToken);
+        var page = request.Page < 1 ? 1 : request.Page;
+        var pageSize = request.PageSize < 1 ? 20 : request.PageSize;
 
-        var mappedItems = items.Select(p => new ProductDto
-        {
-            Id = p.Id,
-            TenantId = p.TenantId,
-            Name = p.Name,
-            SKU = p.SKU,
-            Barcode = p.Barcode,
-            Description = p.Description,
-            ImageUrl = p.ImageUrl,
-            Price = p.Price,
-            Cost = query.IncludeCost ? p.Cost : 0m,
-            QuantityInStock = p.QuantityInStock,
-            MinimumStock = p.MinimumStock,
-            IsActive = p.IsActive,
-            CategoryId = p.CategoryId,
-            SupplierId = p.SupplierId,
-            CreatedAt = p.CreatedAt,
-            UpdatedAt = p.UpdatedAt,
-            IsReturnable = p.IsReturnable,
-            BottleTypeId = p.BottleTypeId,
-            BottleDepositAmount = p.BottleDepositAmount
-        }).ToList();
+        var items = await baseQuery
+            .Skip((page - 1) * pageSize)
+            .Take(pageSize)
+            .ToListAsync(cancellationToken);
 
-        var stockSnapshot = await _productRepository.Query()
+        var mappedItems = items
+            .Select(p => ProductDtoMapper.MapProduct(p, query.IncludeCost, tenantThreshold))
+            .ToList();
+
+        // Snapshot counts and inventory valuation without double-counting parent products that have variants
+        var simpleStockSnapshot = await _productRepository.Query()
             .AsNoTracking()
+            .Where(p => !p.HasVariants)
             .Select(p => new { p.Id, p.Cost, p.Price, p.QuantityInStock })
             .ToListAsync(cancellationToken);
 
-        var lowStockCount = stockSnapshot.Count(p => p.QuantityInStock > 0 && p.QuantityInStock <= 15);
-        var outOfStockCount = stockSnapshot.Count(p => p.QuantityInStock <= 0);
+        var variantSnapshot = _variantRepository != null
+            ? await _variantRepository.Query()
+                .AsNoTracking()
+                .Where(v => v.Product != null && !v.Product.IsDeleted && v.Product.HasVariants)
+                .Select(v => new { v.Id, v.ProductId, v.Cost, v.Price, v.StockQuantity, v.MinimumStockLevel, v.ReorderLevel })
+                .ToListAsync(cancellationToken)
+            : [];
+
+        var lowStockCount = simpleStockSnapshot.Count(p => p.QuantityInStock > 0 && p.QuantityInStock <= 15)
+            + variantSnapshot.Count(v =>
+            {
+                var threshold = v.ReorderLevel > 0 || v.MinimumStockLevel > 0
+                    ? Math.Max(v.MinimumStockLevel, v.ReorderLevel)
+                    : tenantThreshold;
+                return v.StockQuantity > 0 && v.StockQuantity <= threshold;
+            });
+
+        var outOfStockCount = simpleStockSnapshot.Count(p => p.QuantityInStock <= 0)
+            + variantSnapshot.Count(v => v.StockQuantity <= 0);
 
         decimal totalInventoryValue;
         if (query.IncludeCost)
         {
             var purchaseUnitCosts = await InventoryValuationHelper.GetPurchaseUnitCostsAsync(_purchaseItemRepository, cancellationToken);
-            totalInventoryValue = InventoryValuationHelper.CalculateCostInventoryValue(
-                stockSnapshot.Select(p => (p.Id, p.Cost, p.QuantityInStock)),
+            var variantPurchaseCosts = await InventoryValuationHelper.GetVariantPurchaseUnitCostsAsync(_purchaseItemRepository, cancellationToken);
+
+            var simpleValue = InventoryValuationHelper.CalculateCostInventoryValue(
+                simpleStockSnapshot.Select(p => (p.Id, p.Cost, p.QuantityInStock)),
                 purchaseUnitCosts);
+
+            var variantsValue = 0m;
+            foreach (var v in variantSnapshot)
+            {
+                var unitCost = variantPurchaseCosts.TryGetValue(v.Id, out var vpc)
+                    ? vpc
+                    : v.Cost;
+                variantsValue += InventoryValuationHelper.CalculateRowInventoryValue(v.StockQuantity, unitCost);
+            }
+
+            totalInventoryValue = Math.Round(simpleValue + variantsValue, 2);
         }
         else
         {
-            totalInventoryValue = InventoryValuationHelper.CalculateSellingInventoryValue(
-                stockSnapshot.Select(p => (p.QuantityInStock, p.Price)));
+            var simpleSelling = InventoryValuationHelper.CalculateSellingInventoryValue(
+                simpleStockSnapshot.Select(p => (p.QuantityInStock, p.Price)));
+            var variantSelling = InventoryValuationHelper.CalculateSellingInventoryValue(
+                variantSnapshot.Select(v => (v.StockQuantity, v.Price)));
+            totalInventoryValue = Math.Round(simpleSelling + variantSelling, 2);
         }
 
         return new PagedResponse<ProductDto>
         {
             Items = mappedItems,
-            Page = request.Page,
-            PageSize = request.PageSize,
+            Page = page,
+            PageSize = pageSize,
             TotalCount = totalCount,
             LowStockCount = lowStockCount,
             OutOfStockCount = outOfStockCount,

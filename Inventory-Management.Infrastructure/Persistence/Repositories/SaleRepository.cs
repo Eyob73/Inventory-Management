@@ -18,6 +18,10 @@ public class SaleRepository : GenericRepository<Sale>, ISaleRepository
     {
         return await _context.Sales
             .Include(s => s.SaleItems)
+                .ThenInclude(si => si.ProductVariant)
+                    .ThenInclude(v => v!.VariantAttributeValues.Where(l => !l.IsDeleted))
+                        .ThenInclude(l => l.VariantAttributeValue!)
+                            .ThenInclude(val => val.VariantAttribute)
             .Include(s => s.PaymentVerification)
                 .ThenInclude(pv => pv!.PaymentDestination)
             .AsNoTracking()
@@ -28,6 +32,10 @@ public class SaleRepository : GenericRepository<Sale>, ISaleRepository
     {
         var query = _context.Sales
             .Include(s => s.SaleItems)
+                .ThenInclude(si => si.ProductVariant)
+                    .ThenInclude(v => v!.VariantAttributeValues.Where(l => !l.IsDeleted))
+                        .ThenInclude(l => l.VariantAttributeValue!)
+                            .ThenInclude(val => val.VariantAttribute)
             .Include(s => s.PaymentVerification)
                 .ThenInclude(pv => pv!.PaymentDestination)
             .AsNoTracking()
@@ -53,7 +61,11 @@ public class SaleRepository : GenericRepository<Sale>, ISaleRepository
                 s.SaleNumber.ToLower().Contains(term) ||
                 (s.CustomerName != null && s.CustomerName.ToLower().Contains(term)) ||
                 (s.CashierName != null && s.CashierName.ToLower().Contains(term)) ||
-                (s.Notes != null && s.Notes.ToLower().Contains(term)));
+                (s.Notes != null && s.Notes.ToLower().Contains(term)) ||
+                s.SaleItems.Any(si =>
+                    si.ProductName.ToLower().Contains(term) ||
+                    si.SKU.ToLower().Contains(term) ||
+                    (si.VariantName != null && si.VariantName.ToLower().Contains(term))));
         }
 
         var (startUtc, endUtc) = DateRangeHelper.ResolveDateRange(filter.DateRange, filter.StartDate, filter.EndDate);

@@ -54,8 +54,15 @@ public class ProductsController : ControllerBase
     [ProducesResponseType(StatusCodes.Status404NotFound)]
     public async Task<ActionResult<ProductDto>> GetById(Guid id, CancellationToken cancellationToken = default)
     {
-        var product = await _sender.Send(new GetProductByIdQuery(id, IncludeCost()), cancellationToken);
-        return Ok(product);
+        try
+        {
+            var product = await _sender.Send(new GetProductByIdQuery(id, IncludeCost()), cancellationToken);
+            return Ok(product);
+        }
+        catch (KeyNotFoundException ex)
+        {
+            return NotFound(ex.Message);
+        }
     }
 
     [HttpGet("barcode/{barcode}")]
@@ -93,6 +100,10 @@ public class ProductsController : ControllerBase
         {
             return BadRequest(ex.Message);
         }
+        catch (InvalidOperationException ex)
+        {
+            return BadRequest(ex.Message);
+        }
     }
 
     [HttpPut("{id:guid}")]
@@ -116,6 +127,10 @@ public class ProductsController : ControllerBase
         {
             return BadRequest(ex.Message);
         }
+        catch (InvalidOperationException ex)
+        {
+            return BadRequest(ex.Message);
+        }
         catch (KeyNotFoundException ex)
         {
             return NotFound(ex.Message);
@@ -130,7 +145,18 @@ public class ProductsController : ControllerBase
     [ProducesResponseType(StatusCodes.Status404NotFound)]
     public async Task<IActionResult> Delete(Guid id, CancellationToken cancellationToken = default)
     {
-        await _sender.Send(new DeleteProductCommand(id), cancellationToken);
-        return NoContent();
+        try
+        {
+            await _sender.Send(new DeleteProductCommand(id), cancellationToken);
+            return NoContent();
+        }
+        catch (KeyNotFoundException ex)
+        {
+            return NotFound(ex.Message);
+        }
+        catch (InvalidOperationException ex)
+        {
+            return BadRequest(ex.Message);
+        }
     }
 }

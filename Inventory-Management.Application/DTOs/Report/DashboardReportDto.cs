@@ -11,9 +11,12 @@ public class DashboardReportDto
     public PeriodMetricDto TotalCustomers { get; set; } = new();
     public PeriodMetricDto TotalSuppliers { get; set; } = new();
     public int LowStockProducts { get; set; }
+    public int LowStockVariants { get; set; }
     public int OutOfStockProducts { get; set; }
+    public int TotalVariants { get; set; }
     public IReadOnlyList<ChartPointDto> SalesOverTime { get; set; } = [];
     public IReadOnlyList<ChartPointDto> PurchasesOverTime { get; set; } = [];
     public IReadOnlyList<NamedAmountDto> TopProducts { get; set; } = [];
+    public IReadOnlyList<NamedAmountDto> TopVariants { get; set; } = [];
     public IReadOnlyList<NamedAmountDto> SalesByCategory { get; set; } = [];
 }

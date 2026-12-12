@@ -38,5 +38,6 @@ public class SalesReportDto
     public IReadOnlyList<ChartPointDto> SalesByWeek { get; set; } = [];
     public IReadOnlyList<ChartPointDto> SalesByMonth { get; set; } = [];
     public IReadOnlyList<NamedAmountDto> TopSellingProducts { get; set; } = [];
+    public IReadOnlyList<NamedAmountDto> TopSellingVariants { get; set; } = [];
     public IReadOnlyList<NamedAmountDto> SalesByCategory { get; set; } = [];
 }

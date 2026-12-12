@@ -44,6 +44,7 @@ public class PurchaseItemService : IPurchaseItemService
             Id = Guid.NewGuid(),
             PurchaseId = dto.PurchaseId,
             ProductId = dto.ProductId,
+            ProductVariantId = dto.ProductVariantId,
             Quantity = dto.Quantity,
             UnitCost = dto.UnitCost,
             TotalCost = dto.Quantity * dto.UnitCost
@@ -62,6 +63,7 @@ public class PurchaseItemService : IPurchaseItemService
 
         item.PurchaseId = dto.PurchaseId;
         item.ProductId = dto.ProductId;
+        item.ProductVariantId = dto.ProductVariantId;
         item.Quantity = dto.Quantity;
         item.UnitCost = dto.UnitCost;
         item.TotalCost = dto.Quantity * dto.UnitCost;
@@ -96,6 +98,9 @@ public class PurchaseItemService : IPurchaseItemService
         TenantId = p.TenantId,
         PurchaseId = p.PurchaseId,
         ProductId = p.ProductId,
+        ProductVariantId = p.ProductVariantId,
+        VariantName = p.VariantName,
+        SKU = p.VariantSKU ?? string.Empty,
         Quantity = p.Quantity,
         UnitCost = p.UnitCost,
         TotalCost = p.TotalCost

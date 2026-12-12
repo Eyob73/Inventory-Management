@@ -1,7 +1,10 @@
+using Inventory_Management.Application.Common;
 using Inventory_Management.Application.DTOs.Product;
 using Inventory_Management.Application.Interfaces.Repositories;
+using Inventory_Management.Application.Interfaces.Services;
 using Inventory_Management.Domain.Entities;
 using MediatR;
+using Microsoft.EntityFrameworkCore;
 
 namespace Inventory_Management.Application.Features.Products.Queries;
 
@@ -10,36 +13,42 @@ public record GetAllProductsQuery(bool IncludeCost = true) : IRequest<IEnumerabl
 public class GetAllProductsQueryHandler : IRequestHandler<GetAllProductsQuery, IEnumerable<ProductDto>>
 {
     private readonly IGenericRepository<Product> _productRepository;
+    private readonly IGenericRepository<Tenant>? _tenantRepository;
+    private readonly ICurrentTenant? _currentTenant;
 
-    public GetAllProductsQueryHandler(IGenericRepository<Product> productRepository)
+    public GetAllProductsQueryHandler(
+        IGenericRepository<Product> productRepository,
+        IGenericRepository<Tenant>? tenantRepository = null,
+        ICurrentTenant? currentTenant = null)
     {
         _productRepository = productRepository;
+        _tenantRepository = tenantRepository;
+        _currentTenant = currentTenant;
     }
 
     public async Task<IEnumerable<ProductDto>> Handle(GetAllProductsQuery request, CancellationToken cancellationToken)
     {
-        var products = await _productRepository.GetAllAsync();
-        return products.Select(p => new ProductDto
+        var tenantThreshold = 10;
+        if (_tenantRepository != null && _currentTenant?.TenantId != null)
         {
-            Id = p.Id,
-            TenantId = p.TenantId,
-            Name = p.Name,
-            SKU = p.SKU,
-            Barcode = p.Barcode,
-            Description = p.Description,
-            ImageUrl = p.ImageUrl,
-            Price = p.Price,
-            Cost = request.IncludeCost ? p.Cost : 0m,
-            QuantityInStock = p.QuantityInStock,
-            MinimumStock = p.MinimumStock,
-            IsActive = p.IsActive,
-            CategoryId = p.CategoryId,
-            SupplierId = p.SupplierId,
-            CreatedAt = p.CreatedAt,
-            UpdatedAt = p.UpdatedAt,
-            IsReturnable = p.IsReturnable,
-            BottleTypeId = p.BottleTypeId,
-            BottleDepositAmount = p.BottleDepositAmount
-        }).ToList();
+            tenantThreshold = await _tenantRepository.Query()
+                .AsNoTracking()
+                .Where(t => t.Id == _currentTenant.TenantId.Value)
+                .Select(t => (int?)t.LowStockThreshold)
+                .FirstOrDefaultAsync(cancellationToken) ?? 10;
+        }
+
+        var products = await _productRepository.Query()
+            .AsNoTracking()
+            .Include(p => p.Variants.Where(v => !v.IsDeleted))
+                .ThenInclude(v => v.VariantAttributeValues.Where(l => !l.IsDeleted))
+                    .ThenInclude(l => l.VariantAttributeValue!)
+                        .ThenInclude(val => val.VariantAttribute)
+            .OrderBy(p => p.Name)
+            .ToListAsync(cancellationToken);
+
+        return products
+            .Select(p => ProductDtoMapper.MapProduct(p, request.IncludeCost, tenantThreshold))
+            .ToList();
     }
 }

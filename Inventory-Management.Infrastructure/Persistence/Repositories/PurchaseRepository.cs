@@ -17,7 +17,12 @@ public class PurchaseRepository : GenericRepository<Purchase>, IPurchaseReposito
             .Include(p => p.Supplier)
             .Include(p => p.PurchaseItems)
                 .ThenInclude(i => i.Product)
-                .ThenInclude(p => p.BottleType)
+                .ThenInclude(p => p!.BottleType)
+            .Include(p => p.PurchaseItems)
+                .ThenInclude(i => i.ProductVariant)
+                    .ThenInclude(v => v!.VariantAttributeValues.Where(l => !l.IsDeleted))
+                        .ThenInclude(l => l.VariantAttributeValue!)
+                            .ThenInclude(val => val.VariantAttribute)
             .FirstOrDefaultAsync(p => p.Id == id);
     }
 

@@ -23,8 +23,11 @@ public class ProductConfiguration : IEntityTypeConfiguration<Product>
             .IsRequired()
             .HasMaxLength(50);
 
-        builder.HasIndex(p => p.SKU)
-            .IsUnique();
+        builder.HasIndex(p => new { p.TenantId, p.SKU })
+            .IsUnique()
+            .HasFilter("\"IsDeleted\" = false");
+
+        builder.HasIndex(p => p.TenantId);
 
         builder.Property(p => p.Barcode)
             .HasMaxLength(50);
@@ -47,6 +50,12 @@ public class ProductConfiguration : IEntityTypeConfiguration<Product>
 
         builder.Property(p => p.MinimumStock)
             .HasDefaultValue(0);
+
+        builder.Property(p => p.ReorderLevel)
+            .HasDefaultValue(0);
+
+        builder.Property(p => p.HasVariants)
+            .HasDefaultValue(false);
 
         builder.Property(p => p.IsActive)
             .HasDefaultValue(true);

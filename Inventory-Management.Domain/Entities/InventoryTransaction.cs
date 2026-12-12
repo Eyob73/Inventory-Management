@@ -9,6 +9,10 @@ public class InventoryTransaction : IMultiTenant
     public Guid? TenantId { get; set; }
     public Guid ProductId { get; set; }
     public Product? Product { get; set; }
+    public Guid? ProductVariantId { get; set; }
+    public ProductVariant? ProductVariant { get; set; }
+    public string? VariantName { get; set; }
+    public string? VariantSKU { get; set; }
     public InventoryTransactionType Type { get; set; }
     public int Quantity { get; set; }
     public int PreviousQuantity { get; set; }

@@ -35,6 +35,7 @@ public class SaleItemService : ISaleItemService
         {
             Id = Guid.NewGuid(),
             ProductId = dto.ProductId,
+            ProductVariantId = dto.ProductVariantId,
             Quantity = dto.Quantity,
             UnitPrice = dto.UnitPrice,
             DiscountAmount = dto.DiscountAmount,
@@ -52,6 +53,7 @@ public class SaleItemService : ISaleItemService
             ?? throw new KeyNotFoundException($"SaleItem with ID {dto.Id} not found.");
 
         item.ProductId = dto.ProductId;
+        item.ProductVariantId = dto.ProductVariantId;
         item.Quantity = dto.Quantity;
         item.UnitPrice = dto.UnitPrice;
         item.Subtotal = dto.Quantity * dto.UnitPrice;
@@ -78,6 +80,8 @@ public class SaleItemService : ISaleItemService
         SaleId = s.SaleId,
         ProductId = s.ProductId,
         ProductName = s.ProductName,
+        ProductVariantId = s.ProductVariantId,
+        VariantName = s.VariantName,
         SKU = s.SKU,
         Quantity = s.Quantity,
         UnitPrice = s.UnitPrice,

@@ -1,10 +1,13 @@
+using System.Text.Json;
 using Inventory_Management.Application.Common;
 using Inventory_Management.Application.DTOs.Notification;
 using Inventory_Management.Application.DTOs.Product;
 using Inventory_Management.Application.Interfaces.Repositories;
 using Inventory_Management.Application.Interfaces.Services;
 using Inventory_Management.Domain.Entities;
+using Inventory_Management.Domain.Enums;
 using MediatR;
+using Microsoft.AspNetCore.Http;
 using Microsoft.EntityFrameworkCore;
 
 namespace Inventory_Management.Application.Features.Products.Commands;
@@ -17,6 +20,9 @@ public class CreateProductCommandHandler : IRequestHandler<CreateProductCommand,
     private readonly IGenericRepository<BottleType> _bottleTypeRepository;
     private readonly IGenericRepository<Category>? _categoryRepository;
     private readonly IGenericRepository<Supplier>? _supplierRepository;
+    private readonly IGenericRepository<ProductVariant>? _variantRepository;
+    private readonly IGenericRepository<InventoryTransaction>? _transactionRepository;
+    private readonly IProductVariantService? _productVariantService;
     private readonly IUnitOfWork _unitOfWork;
     private readonly IFileStorageService _fileStorageService;
     private readonly INotificationService _notificationService;
@@ -24,15 +30,18 @@ public class CreateProductCommandHandler : IRequestHandler<CreateProductCommand,
     private readonly ICurrentTenant? _currentTenant;
 
     public CreateProductCommandHandler(
-        IGenericRepository<Product> productRepository, 
+        IGenericRepository<Product> productRepository,
         IGenericRepository<BottleType> bottleTypeRepository,
-        IUnitOfWork unitOfWork, 
+        IUnitOfWork unitOfWork,
         IFileStorageService fileStorageService,
         INotificationService notificationService,
         IGenericRepository<Category>? categoryRepository = null,
         IGenericRepository<Supplier>? supplierRepository = null,
         IBackgroundTaskQueue? taskQueue = null,
-        ICurrentTenant? currentTenant = null)
+        ICurrentTenant? currentTenant = null,
+        IProductVariantService? productVariantService = null,
+        IGenericRepository<ProductVariant>? variantRepository = null,
+        IGenericRepository<InventoryTransaction>? transactionRepository = null)
     {
         _productRepository = productRepository;
         _bottleTypeRepository = bottleTypeRepository;
@@ -43,6 +52,9 @@ public class CreateProductCommandHandler : IRequestHandler<CreateProductCommand,
         _supplierRepository = supplierRepository;
         _taskQueue = taskQueue;
         _currentTenant = currentTenant;
+        _productVariantService = productVariantService;
+        _variantRepository = variantRepository;
+        _transactionRepository = transactionRepository;
     }
 
     public async Task<ProductDto> Handle(CreateProductCommand command, CancellationToken cancellationToken)
@@ -51,26 +63,41 @@ public class CreateProductCommandHandler : IRequestHandler<CreateProductCommand,
         if (string.IsNullOrWhiteSpace(dto.Name))
             throw new ArgumentException("Name is required.");
 
-        if (string.IsNullOrWhiteSpace(dto.SKU))
-            throw new ArgumentException("SKU is required.");
+        var variants = ParseVariants(dto.VariantsJson);
+        var hasVariants = dto.HasVariants || variants.Count > 0;
 
-        var sku = dto.SKU.Trim();
-        var skuTaken = await _productRepository.Query().AnyAsync(p => p.SKU == sku, cancellationToken);
-        if (skuTaken)
-            throw new ArgumentException($"A product with SKU '{sku}' already exists.");
+        string sku;
+        if (!string.IsNullOrWhiteSpace(dto.SKU))
+        {
+            sku = dto.SKU.Trim();
+        }
+        else if (hasVariants)
+        {
+            sku = $"PRD-{Guid.NewGuid().ToString("N")[..8].ToUpperInvariant()}";
+        }
+        else
+        {
+            throw new ArgumentException("SKU is required.");
+        }
+
+        var lowerSku = sku.ToLowerInvariant();
+        var skuTakenOnProduct = await _productRepository.Query()
+            .AnyAsync(p => p.SKU.ToLower() == lowerSku, cancellationToken);
+        var skuTakenOnVariant = _variantRepository != null && await _variantRepository.Query()
+            .AnyAsync(v => v.SKU.ToLower() == lowerSku, cancellationToken);
+        if (skuTakenOnProduct || skuTakenOnVariant)
+            throw new ArgumentException($"SKU '{sku}' already exists.");
 
         string? barcode = string.IsNullOrWhiteSpace(dto.Barcode) ? null : dto.Barcode.Trim();
         if (barcode != null)
         {
-            var barcodeTaken = await _productRepository.Query().AnyAsync(p => p.Barcode == barcode, cancellationToken);
-            if (barcodeTaken)
-                throw new ArgumentException($"A product with barcode '{barcode}' already exists.");
-        }
-
-        string? imageUrl = null;
-        if (dto.Image != null)
-        {
-            imageUrl = await _fileStorageService.SaveProductImageAsync(dto.Image);
+            var lowerBarcode = barcode.ToLowerInvariant();
+            var barcodeTakenOnProduct = await _productRepository.Query()
+                .AnyAsync(p => p.Barcode != null && p.Barcode.ToLower() == lowerBarcode, cancellationToken);
+            var barcodeTakenOnVariant = _variantRepository != null && await _variantRepository.Query()
+                .AnyAsync(v => v.Barcode != null && v.Barcode.ToLower() == lowerBarcode, cancellationToken);
+            if (barcodeTakenOnProduct || barcodeTakenOnVariant)
+                throw new ArgumentException($"Barcode '{barcode}' already exists.");
         }
 
         if (_categoryRepository != null)
@@ -93,29 +120,89 @@ public class CreateProductCommandHandler : IRequestHandler<CreateProductCommand,
             depositAmount = bt.DepositAmount;
         }
 
+        if (dto.Price < 0 || dto.Cost < 0)
+            throw new ArgumentException("Price and cost cannot be negative.");
+
+        if (dto.QuantityInStock < 0)
+            throw new ArgumentException("Opening stock cannot be negative.");
+
+        if (dto.MaximumStockLevel.HasValue && dto.MaximumStockLevel.Value < dto.MinimumStock)
+            throw new ArgumentException("Maximum stock level cannot be less than minimum stock level.");
+
+        string? imageUrl = null;
+        if (dto.Image != null)
+        {
+            imageUrl = await _fileStorageService.SaveProductImageAsync(dto.Image);
+        }
+
+        var openingStock = !hasVariants ? Math.Max(0, dto.QuantityInStock) : 0;
+        var now = DateTime.UtcNow;
+
         var product = new Product
         {
             Id = Guid.NewGuid(),
-            Name = dto.Name,
+            Name = dto.Name.Trim(),
             SKU = sku,
             Barcode = barcode,
             Description = dto.Description ?? string.Empty,
             ImageUrl = imageUrl,
             Price = dto.Price,
             Cost = dto.Cost,
-            QuantityInStock = 0,
+            QuantityInStock = openingStock,
             MinimumStock = Math.Max(0, dto.MinimumStock),
+            ReorderLevel = Math.Max(0, dto.ReorderLevel),
+            MaximumStockLevel = dto.MaximumStockLevel,
+            HasVariants = hasVariants,
             IsActive = dto.IsActive,
             CategoryId = dto.CategoryId,
             SupplierId = dto.SupplierId,
             IsReturnable = dto.IsReturnable,
             BottleTypeId = dto.IsReturnable ? dto.BottleTypeId : null,
             BottleDepositAmount = depositAmount,
-            CreatedAt = DateTime.UtcNow
+            CreatedAt = now,
+            UpdatedAt = now
         };
 
-        await _productRepository.AddAsync(product);
-        await _unitOfWork.SaveChangesAsync(cancellationToken);
+        var variantImages = BuildVariantImageMap(dto.VariantImages, dto.VariantImageKeys);
+
+        await _unitOfWork.ExecuteInTransactionAsync(async () =>
+        {
+            await _productRepository.AddAsync(product);
+
+            if (!hasVariants && openingStock > 0 && _transactionRepository != null)
+            {
+                await _transactionRepository.AddAsync(new InventoryTransaction
+                {
+                    Id = Guid.NewGuid(),
+                    TenantId = product.TenantId ?? _currentTenant?.TenantId,
+                    ProductId = product.Id,
+                    Type = InventoryTransactionType.Adjustment,
+                    Quantity = openingStock,
+                    PreviousQuantity = 0,
+                    NewQuantity = openingStock,
+                    ReferenceType = "OpeningStock",
+                    Notes = $"Opening stock for {product.Name} ({product.SKU})",
+                    CreatedAt = now,
+                    CreatedBy = "System"
+                });
+            }
+
+            await _unitOfWork.SaveChangesAsync(cancellationToken);
+
+            if (hasVariants)
+            {
+                if (_productVariantService == null)
+                    throw new InvalidOperationException("Product variant service is not configured.");
+
+                await _productVariantService.SyncProductVariantsAsync(
+                    product,
+                    variants,
+                    variantImages,
+                    isNewProduct: true,
+                    createdBy: "System",
+                    cancellationToken: cancellationToken);
+            }
+        }, cancellationToken);
 
         await NotificationDispatchHelper.TryQueueRolesNotificationAsync(
             _taskQueue,
@@ -125,7 +212,9 @@ public class CreateProductCommandHandler : IRequestHandler<CreateProductCommand,
             new NotificationDto
             {
                 Title = "New Product Added",
-                Message = $"Product '{product.Name}' (SKU: {product.SKU}) has been added to the catalog.",
+                Message = hasVariants
+                    ? $"Product '{product.Name}' (SKU: {product.SKU}) with {variants.Count} variant(s) has been added to the catalog."
+                    : $"Product '{product.Name}' (SKU: {product.SKU}) has been added to the catalog.",
                 Type = "info",
                 Icon = "inventory_2",
                 RelatedEntityId = product.Id,
@@ -134,31 +223,52 @@ public class CreateProductCommandHandler : IRequestHandler<CreateProductCommand,
             },
             cancellationToken: cancellationToken);
 
-        return Map(product);
+        var loaded = await _productRepository.Query()
+            .AsNoTracking()
+            .Include(p => p.Variants.Where(v => !v.IsDeleted))
+                .ThenInclude(v => v.VariantAttributeValues.Where(l => !l.IsDeleted))
+                    .ThenInclude(l => l.VariantAttributeValue!)
+                        .ThenInclude(val => val.VariantAttribute)
+            .FirstOrDefaultAsync(p => p.Id == product.Id, cancellationToken) ?? product;
+
+        return ProductDtoMapper.MapProduct(loaded);
     }
 
-    private static ProductDto Map(Product p) => new()
+    private static List<UpsertProductVariantItemDto> ParseVariants(string? variantsJson)
     {
-        Id = p.Id,
-        TenantId = p.TenantId,
-        Name = p.Name,
-        SKU = p.SKU,
-        Barcode = p.Barcode,
-        Description = p.Description,
-        ImageUrl = p.ImageUrl,
-        Price = p.Price,
-        Cost = p.Cost,
-        QuantityInStock = p.QuantityInStock,
-        MinimumStock = p.MinimumStock,
-        IsActive = p.IsActive,
-        CategoryId = p.CategoryId,
-        SupplierId = p.SupplierId,
-        CreatedAt = p.CreatedAt,
-        UpdatedAt = p.UpdatedAt,
-        IsReturnable = p.IsReturnable,
-        BottleTypeId = p.BottleTypeId,
-        BottleDepositAmount = p.BottleDepositAmount
-    };
+        if (string.IsNullOrWhiteSpace(variantsJson))
+            return [];
+
+        try
+        {
+            return JsonSerializer.Deserialize<List<UpsertProductVariantItemDto>>(
+                variantsJson,
+                new JsonSerializerOptions { PropertyNameCaseInsensitive = true }) ?? [];
+        }
+        catch (JsonException ex)
+        {
+            throw new ArgumentException($"Invalid variants payload: {ex.Message}");
+        }
+    }
+
+    private static Dictionary<string, IFormFile>? BuildVariantImageMap(
+        List<IFormFile>? files,
+        List<string>? keys)
+    {
+        if (files == null || keys == null || files.Count == 0 || keys.Count == 0)
+            return null;
+
+        var map = new Dictionary<string, IFormFile>(StringComparer.OrdinalIgnoreCase);
+        var count = Math.Min(files.Count, keys.Count);
+        for (var i = 0; i < count; i++)
+        {
+            if (!string.IsNullOrWhiteSpace(keys[i]) && files[i] != null)
+            {
+                map[keys[i].Trim()] = files[i];
+            }
+        }
+        return map;
+    }
 }
 
 

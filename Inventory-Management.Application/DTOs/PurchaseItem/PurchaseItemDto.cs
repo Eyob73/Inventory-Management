@@ -1,3 +1,5 @@
+using Inventory_Management.Application.DTOs.Product;
+
 namespace Inventory_Management.Application.DTOs.PurchaseItem;
 
 public class PurchaseItemDto
@@ -7,7 +9,10 @@ public class PurchaseItemDto
     public Guid PurchaseId { get; set; }
     public Guid ProductId { get; set; }
     public string ProductName { get; set; } = string.Empty;
+    public Guid? ProductVariantId { get; set; }
+    public string? VariantName { get; set; }
     public string SKU { get; set; } = string.Empty;
+    public List<VariantAttributeValueSelectionDto> VariantAttributes { get; set; } = [];
     public int Quantity { get; set; }
     public decimal UnitCost { get; set; }
     public decimal TotalCost { get; set; }

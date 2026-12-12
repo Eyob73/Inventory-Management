@@ -23,6 +23,10 @@ public class AppDbContext : IdentityDbContext<AppUser>
     public DbSet<Category> Categories { get; set; }
     public DbSet<Customer> Customers { get; set; }
     public DbSet<Product> Products { get; set; }
+    public DbSet<VariantAttribute> VariantAttributes { get; set; }
+    public DbSet<VariantAttributeValue> VariantAttributeValues { get; set; }
+    public DbSet<ProductVariant> ProductVariants { get; set; }
+    public DbSet<ProductVariantAttributeValue> ProductVariantAttributeValues { get; set; }
     public DbSet<Purchase> Purchases { get; set; }
     public DbSet<PurchaseItem> PurchaseItems { get; set; }
     public DbSet<Sale> Sales { get; set; }

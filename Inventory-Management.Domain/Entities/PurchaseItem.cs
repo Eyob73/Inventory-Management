@@ -12,6 +12,12 @@ public class PurchaseItem : IMultiTenant
     public Guid ProductId { get; set; }
     public Product? Product { get; set; }
 
+    public Guid? ProductVariantId { get; set; }
+    public ProductVariant? ProductVariant { get; set; }
+    public string? VariantName { get; set; }
+    public string? VariantSKU { get; set; }
+    public string? VariantAttributesJson { get; set; }
+
     public int Quantity { get; set; }
     public decimal UnitCost { get; set; }
     public decimal TotalCost { get; set; }

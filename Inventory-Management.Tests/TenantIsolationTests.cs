@@ -224,6 +224,7 @@ public class TenantIsolationTests
             typeof(CustomersController),
             typeof(SaleItemsController),
             typeof(ProductsController),
+            typeof(ProductVariantsController),
             typeof(SalesController),
             typeof(PurchasesController),
             typeof(SuppliersController),

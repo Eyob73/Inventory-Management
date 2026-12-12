@@ -387,6 +387,9 @@ namespace Inventory_Management.Infrastructure.Migrations
                     b.Property<Guid>("ProductId")
                         .HasColumnType("uuid");
 
+                    b.Property<Guid?>("ProductVariantId")
+                        .HasColumnType("uuid");
+
                     b.Property<int>("Quantity")
                         .HasColumnType("integer");
 
@@ -405,6 +408,14 @@ namespace Inventory_Management.Infrastructure.Migrations
                         .HasMaxLength(40)
                         .HasColumnType("character varying(40)");
 
+                    b.Property<string>("VariantName")
+                        .HasMaxLength(250)
+                        .HasColumnType("character varying(250)");
+
+                    b.Property<string>("VariantSKU")
+                        .HasMaxLength(50)
+                        .HasColumnType("character varying(50)");
+
                     b.HasKey("Id");
 
                     b.HasIndex("CreatedAt");
@@ -412,6 +423,8 @@ namespace Inventory_Management.Infrastructure.Migrations
                     b.HasIndex("CreatedBy");
 
                     b.HasIndex("ProductId");
+
+                    b.HasIndex("ProductVariantId");
 
                     b.HasIndex("ReferenceId");
 
@@ -728,6 +741,11 @@ namespace Inventory_Management.Infrastructure.Migrations
                         .HasMaxLength(1000)
                         .HasColumnType("character varying(1000)");
 
+                    b.Property<bool>("HasVariants")
+                        .ValueGeneratedOnAdd()
+                        .HasColumnType("boolean")
+                        .HasDefaultValue(false);
+
                     b.Property<string>("ImageUrl")
                         .HasColumnType("text");
 
@@ -741,6 +759,9 @@ namespace Inventory_Management.Infrastructure.Migrations
 
                     b.Property<bool>("IsReturnable")
                         .HasColumnType("boolean");
+
+                    b.Property<int?>("MaximumStockLevel")
+                        .HasColumnType("integer");
 
                     b.Property<int>("MinimumStock")
                         .ValueGeneratedOnAdd()
@@ -757,6 +778,11 @@ namespace Inventory_Management.Infrastructure.Migrations
 
                     b.Property<int>("QuantityInStock")
                         .HasColumnType("integer");
+
+                    b.Property<int>("ReorderLevel")
+                        .ValueGeneratedOnAdd()
+                        .HasColumnType("integer")
+                        .HasDefaultValue(0);
 
                     b.Property<string>("SKU")
                         .IsRequired()
@@ -784,16 +810,162 @@ namespace Inventory_Management.Infrastructure.Migrations
 
                     b.HasIndex("CategoryId");
 
-                    b.HasIndex("SKU")
-                        .IsUnique();
-
                     b.HasIndex("SupplierId");
+
+                    b.HasIndex("TenantId");
 
                     b.HasIndex("TenantId", "Barcode")
                         .IsUnique()
                         .HasFilter("\"IsDeleted\" = false AND \"Barcode\" IS NOT NULL");
 
+                    b.HasIndex("TenantId", "SKU")
+                        .IsUnique()
+                        .HasFilter("\"IsDeleted\" = false");
+
                     b.ToTable("Products");
+                });
+
+            modelBuilder.Entity("Inventory_Management.Domain.Entities.ProductVariant", b =>
+                {
+                    b.Property<Guid>("Id")
+                        .ValueGeneratedOnAdd()
+                        .HasColumnType("uuid");
+
+                    b.Property<string>("Barcode")
+                        .HasMaxLength(50)
+                        .HasColumnType("character varying(50)");
+
+                    b.Property<string>("CombinationKey")
+                        .IsRequired()
+                        .HasMaxLength(500)
+                        .HasColumnType("character varying(500)");
+
+                    b.Property<decimal>("Cost")
+                        .HasColumnType("numeric(18,2)");
+
+                    b.Property<DateTime>("CreatedAt")
+                        .HasColumnType("timestamp with time zone");
+
+                    b.Property<DateTime?>("DeletedAt")
+                        .HasColumnType("timestamp with time zone");
+
+                    b.Property<string>("ImageUrl")
+                        .HasMaxLength(500)
+                        .HasColumnType("character varying(500)");
+
+                    b.Property<bool>("IsActive")
+                        .ValueGeneratedOnAdd()
+                        .HasColumnType("boolean")
+                        .HasDefaultValue(true);
+
+                    b.Property<bool>("IsDeleted")
+                        .HasColumnType("boolean");
+
+                    b.Property<int?>("MaximumStockLevel")
+                        .HasColumnType("integer");
+
+                    b.Property<int>("MinimumStockLevel")
+                        .ValueGeneratedOnAdd()
+                        .HasColumnType("integer")
+                        .HasDefaultValue(0);
+
+                    b.Property<string>("Name")
+                        .IsRequired()
+                        .HasMaxLength(250)
+                        .HasColumnType("character varying(250)");
+
+                    b.Property<decimal>("Price")
+                        .HasColumnType("numeric(18,2)");
+
+                    b.Property<Guid>("ProductId")
+                        .HasColumnType("uuid");
+
+                    b.Property<decimal>("PurchasePrice")
+                        .HasColumnType("numeric(18,2)");
+
+                    b.Property<int>("ReorderLevel")
+                        .ValueGeneratedOnAdd()
+                        .HasColumnType("integer")
+                        .HasDefaultValue(0);
+
+                    b.Property<string>("SKU")
+                        .IsRequired()
+                        .HasMaxLength(50)
+                        .HasColumnType("character varying(50)");
+
+                    b.Property<int>("StockQuantity")
+                        .ValueGeneratedOnAdd()
+                        .HasColumnType("integer")
+                        .HasDefaultValue(0);
+
+                    b.Property<Guid?>("TenantId")
+                        .HasColumnType("uuid");
+
+                    b.Property<DateTime?>("UpdatedAt")
+                        .HasColumnType("timestamp with time zone");
+
+                    b.Property<uint>("xmin")
+                        .IsConcurrencyToken()
+                        .ValueGeneratedOnAddOrUpdate()
+                        .HasColumnType("xid")
+                        .HasColumnName("xmin");
+
+                    b.HasKey("Id");
+
+                    b.HasIndex("ProductId");
+
+                    b.HasIndex("TenantId");
+
+                    b.HasIndex("TenantId", "Barcode")
+                        .IsUnique()
+                        .HasFilter("\"IsDeleted\" = false AND \"Barcode\" IS NOT NULL");
+
+                    b.HasIndex("TenantId", "SKU")
+                        .IsUnique()
+                        .HasFilter("\"IsDeleted\" = false");
+
+                    b.HasIndex("TenantId", "ProductId", "CombinationKey")
+                        .IsUnique()
+                        .HasFilter("\"IsDeleted\" = false");
+
+                    b.ToTable("ProductVariants");
+                });
+
+            modelBuilder.Entity("Inventory_Management.Domain.Entities.ProductVariantAttributeValue", b =>
+                {
+                    b.Property<Guid>("Id")
+                        .ValueGeneratedOnAdd()
+                        .HasColumnType("uuid");
+
+                    b.Property<DateTime>("CreatedAt")
+                        .HasColumnType("timestamp with time zone");
+
+                    b.Property<DateTime?>("DeletedAt")
+                        .HasColumnType("timestamp with time zone");
+
+                    b.Property<bool>("IsDeleted")
+                        .HasColumnType("boolean");
+
+                    b.Property<Guid>("ProductVariantId")
+                        .HasColumnType("uuid");
+
+                    b.Property<Guid?>("TenantId")
+                        .HasColumnType("uuid");
+
+                    b.Property<Guid>("VariantAttributeValueId")
+                        .HasColumnType("uuid");
+
+                    b.HasKey("Id");
+
+                    b.HasIndex("TenantId");
+
+                    b.HasIndex("VariantAttributeValueId");
+
+                    b.HasIndex("ProductVariantId", "VariantAttributeValueId")
+                        .IsUnique()
+                        .HasFilter("\"IsDeleted\" = false");
+
+                    b.ToTable("ProductVariantAttributeValues");
                 });
 
             modelBuilder.Entity("Inventory_Management.Domain.Entities.Purchase", b =>
@@ -861,6 +1033,9 @@ namespace Inventory_Management.Infrastructure.Migrations
                     b.Property<Guid>("ProductId")
                         .HasColumnType("uuid");
 
+                    b.Property<Guid?>("ProductVariantId")
+                        .HasColumnType("uuid");
+
                     b.Property<Guid>("PurchaseId")
                         .HasColumnType("uuid");
 
@@ -876,9 +1051,23 @@ namespace Inventory_Management.Infrastructure.Migrations
                     b.Property<decimal>("UnitCost")
                         .HasColumnType("numeric(18,2)");
 
+                    b.Property<string>("VariantAttributesJson")
+                        .HasMaxLength(2000)
+                        .HasColumnType("character varying(2000)");
+
+                    b.Property<string>("VariantName")
+                        .HasMaxLength(250)
+                        .HasColumnType("character varying(250)");
+
+                    b.Property<string>("VariantSKU")
+                        .HasMaxLength(50)
+                        .HasColumnType("character varying(50)");
+
                     b.HasKey("Id");
 
                     b.HasIndex("ProductId");
+
+                    b.HasIndex("ProductVariantId");
 
                     b.HasIndex("PurchaseId");
 
@@ -1078,8 +1267,11 @@ namespace Inventory_Management.Infrastructure.Migrations
 
                     b.Property<string>("ProductName")
                         .IsRequired()
-                        .HasMaxLength(100)
-                        .HasColumnType("character varying(100)");
+                        .HasMaxLength(200)
+                        .HasColumnType("character varying(200)");
+
+                    b.Property<Guid?>("ProductVariantId")
+                        .HasColumnType("uuid");
 
                     b.Property<int>("Quantity")
                         .HasColumnType("integer");
@@ -1104,9 +1296,19 @@ namespace Inventory_Management.Infrastructure.Migrations
                     b.Property<decimal>("UnitPrice")
                         .HasColumnType("numeric(18,2)");
 
+                    b.Property<string>("VariantAttributesJson")
+                        .HasMaxLength(2000)
+                        .HasColumnType("character varying(2000)");
+
+                    b.Property<string>("VariantName")
+                        .HasMaxLength(250)
+                        .HasColumnType("character varying(250)");
+
                     b.HasKey("Id");
 
                     b.HasIndex("ProductId");
+
+                    b.HasIndex("ProductVariantId");
 
                     b.HasIndex("SaleId");
 
@@ -1227,6 +1429,101 @@ namespace Inventory_Management.Infrastructure.Migrations
                     b.HasKey("Id");
 
                     b.ToTable("Tenants");
+                });
+
+            modelBuilder.Entity("Inventory_Management.Domain.Entities.VariantAttribute", b =>
+                {
+                    b.Property<Guid>("Id")
+                        .ValueGeneratedOnAdd()
+                        .HasColumnType("uuid");
+
+                    b.Property<DateTime>("CreatedAt")
+                        .HasColumnType("timestamp with time zone");
+
+                    b.Property<DateTime?>("DeletedAt")
+                        .HasColumnType("timestamp with time zone");
+
+                    b.Property<int>("DisplayOrder")
+                        .ValueGeneratedOnAdd()
+                        .HasColumnType("integer")
+                        .HasDefaultValue(0);
+
+                    b.Property<bool>("IsDeleted")
+                        .HasColumnType("boolean");
+
+                    b.Property<string>("Name")
+                        .IsRequired()
+                        .HasMaxLength(100)
+                        .HasColumnType("character varying(100)");
+
+                    b.Property<string>("NormalizedName")
+                        .IsRequired()
+                        .HasMaxLength(100)
+                        .HasColumnType("character varying(100)");
+
+                    b.Property<Guid?>("TenantId")
+                        .HasColumnType("uuid");
+
+                    b.Property<DateTime?>("UpdatedAt")
+                        .HasColumnType("timestamp with time zone");
+
+                    b.HasKey("Id");
+
+                    b.HasIndex("TenantId", "NormalizedName")
+                        .IsUnique()
+                        .HasFilter("\"IsDeleted\" = false");
+
+                    b.ToTable("VariantAttributes");
+                });
+
+            modelBuilder.Entity("Inventory_Management.Domain.Entities.VariantAttributeValue", b =>
+                {
+                    b.Property<Guid>("Id")
+                        .ValueGeneratedOnAdd()
+                        .HasColumnType("uuid");
+
+                    b.Property<DateTime>("CreatedAt")
+                        .HasColumnType("timestamp with time zone");
+
+                    b.Property<DateTime?>("DeletedAt")
+                        .HasColumnType("timestamp with time zone");
+
+                    b.Property<int>("DisplayOrder")
+                        .ValueGeneratedOnAdd()
+                        .HasColumnType("integer")
+                        .HasDefaultValue(0);
+
+                    b.Property<bool>("IsDeleted")
+                        .HasColumnType("boolean");
+
+                    b.Property<string>("NormalizedValue")
+                        .IsRequired()
+                        .HasMaxLength(100)
+                        .HasColumnType("character varying(100)");
+
+                    b.Property<Guid?>("TenantId")
+                        .HasColumnType("uuid");
+
+                    b.Property<DateTime?>("UpdatedAt")
+                        .HasColumnType("timestamp with time zone");
+
+                    b.Property<string>("Value")
+                        .IsRequired()
+                        .HasMaxLength(100)
+                        .HasColumnType("character varying(100)");
+
+                    b.Property<Guid>("VariantAttributeId")
+                        .HasColumnType("uuid");
+
+                    b.HasKey("Id");
+
+                    b.HasIndex("VariantAttributeId");
+
+                    b.HasIndex("TenantId", "VariantAttributeId", "NormalizedValue")
+                        .IsUnique()
+                        .HasFilter("\"IsDeleted\" = false");
+
+                    b.ToTable("VariantAttributeValues");
                 });
 
             modelBuilder.Entity("Microsoft.AspNetCore.Identity.IdentityRole", b =>
@@ -1416,7 +1713,14 @@ namespace Inventory_Management.Infrastructure.Migrations
                         .OnDelete(DeleteBehavior.Restrict)
                         .IsRequired();
 
+                    b.HasOne("Inventory_Management.Domain.Entities.ProductVariant", "ProductVariant")
+                        .WithMany("InventoryTransactions")
+                        .HasForeignKey("ProductVariantId")
+                        .OnDelete(DeleteBehavior.Restrict);
+
                     b.Navigation("Product");
+
+                    b.Navigation("ProductVariant");
                 });
 
             modelBuilder.Entity("Inventory_Management.Domain.Entities.Notification", b =>
@@ -1482,6 +1786,36 @@ namespace Inventory_Management.Infrastructure.Migrations
                     b.Navigation("Supplier");
                 });
 
+            modelBuilder.Entity("Inventory_Management.Domain.Entities.ProductVariant", b =>
+                {
+                    b.HasOne("Inventory_Management.Domain.Entities.Product", "Product")
+                        .WithMany("Variants")
+                        .HasForeignKey("ProductId")
+                        .OnDelete(DeleteBehavior.Restrict)
+                        .IsRequired();
+
+                    b.Navigation("Product");
+                });
+
+            modelBuilder.Entity("Inventory_Management.Domain.Entities.ProductVariantAttributeValue", b =>
+                {
+                    b.HasOne("Inventory_Management.Domain.Entities.ProductVariant", "ProductVariant")
+                        .WithMany("VariantAttributeValues")
+                        .HasForeignKey("ProductVariantId")
+                        .OnDelete(DeleteBehavior.Cascade)
+                        .IsRequired();
+
+                    b.HasOne("Inventory_Management.Domain.Entities.VariantAttributeValue", "VariantAttributeValue")
+                        .WithMany("ProductVariantAttributeValues")
+                        .HasForeignKey("VariantAttributeValueId")
+                        .OnDelete(DeleteBehavior.Restrict)
+                        .IsRequired();
+
+                    b.Navigation("ProductVariant");
+
+                    b.Navigation("VariantAttributeValue");
+                });
+
             modelBuilder.Entity("Inventory_Management.Domain.Entities.Purchase", b =>
                 {
                     b.HasOne("Inventory_Management.Domain.Entities.Supplier", "Supplier")
@@ -1500,6 +1834,11 @@ namespace Inventory_Management.Infrastructure.Migrations
                         .OnDelete(DeleteBehavior.Restrict)
                         .IsRequired();
 
+                    b.HasOne("Inventory_Management.Domain.Entities.ProductVariant", "ProductVariant")
+                        .WithMany("PurchaseItems")
+                        .HasForeignKey("ProductVariantId")
+                        .OnDelete(DeleteBehavior.Restrict);
+
                     b.HasOne("Inventory_Management.Domain.Entities.Purchase", "Purchase")
                         .WithMany("PurchaseItems")
                         .HasForeignKey("PurchaseId")
@@ -1507,6 +1846,8 @@ namespace Inventory_Management.Infrastructure.Migrations
                         .IsRequired();
 
                     b.Navigation("Product");
+
+                    b.Navigation("ProductVariant");
 
                     b.Navigation("Purchase");
                 });
@@ -1549,10 +1890,15 @@ namespace Inventory_Management.Infrastructure.Migrations
             modelBuilder.Entity("Inventory_Management.Domain.Entities.SaleItem", b =>
                 {
                     b.HasOne("Inventory_Management.Domain.Entities.Product", "Product")
-                        .WithMany()
+                        .WithMany("SaleItems")
                         .HasForeignKey("ProductId")
                         .OnDelete(DeleteBehavior.Restrict)
                         .IsRequired();
+
+                    b.HasOne("Inventory_Management.Domain.Entities.ProductVariant", "ProductVariant")
+                        .WithMany("SaleItems")
+                        .HasForeignKey("ProductVariantId")
+                        .OnDelete(DeleteBehavior.Restrict);
 
                     b.HasOne("Inventory_Management.Domain.Entities.Sale", "Sale")
                         .WithMany("SaleItems")
@@ -1562,7 +1908,20 @@ namespace Inventory_Management.Infrastructure.Migrations
 
                     b.Navigation("Product");
 
+                    b.Navigation("ProductVariant");
+
                     b.Navigation("Sale");
+                });
+
+            modelBuilder.Entity("Inventory_Management.Domain.Entities.VariantAttributeValue", b =>
+                {
+                    b.HasOne("Inventory_Management.Domain.Entities.VariantAttribute", "VariantAttribute")
+                        .WithMany("Values")
+                        .HasForeignKey("VariantAttributeId")
+                        .OnDelete(DeleteBehavior.Restrict)
+                        .IsRequired();
+
+                    b.Navigation("VariantAttribute");
                 });
 
             modelBuilder.Entity("Microsoft.AspNetCore.Identity.IdentityRoleClaim<string>", b =>
@@ -1646,6 +2005,21 @@ namespace Inventory_Management.Infrastructure.Migrations
                     b.Navigation("InventoryTransactions");
 
                     b.Navigation("PurchaseItems");
+
+                    b.Navigation("SaleItems");
+
+                    b.Navigation("Variants");
+                });
+
+            modelBuilder.Entity("Inventory_Management.Domain.Entities.ProductVariant", b =>
+                {
+                    b.Navigation("InventoryTransactions");
+
+                    b.Navigation("PurchaseItems");
+
+                    b.Navigation("SaleItems");
+
+                    b.Navigation("VariantAttributeValues");
                 });
 
             modelBuilder.Entity("Inventory_Management.Domain.Entities.Purchase", b =>
@@ -1663,6 +2037,16 @@ namespace Inventory_Management.Infrastructure.Migrations
                     b.Navigation("Products");
 
                     b.Navigation("Purchases");
+                });
+
+            modelBuilder.Entity("Inventory_Management.Domain.Entities.VariantAttribute", b =>
+                {
+                    b.Navigation("Values");
+                });
+
+            modelBuilder.Entity("Inventory_Management.Domain.Entities.VariantAttributeValue", b =>
+                {
+                    b.Navigation("ProductVariantAttributeValues");
                 });
 #pragma warning restore 612, 618
         }

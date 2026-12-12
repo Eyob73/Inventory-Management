@@ -16,6 +16,15 @@ public class PurchaseItemConfiguration : IEntityTypeConfiguration<PurchaseItem>
         builder.Property(pi => pi.TotalCost)
             .HasColumnType("numeric(18,2)");
 
+        builder.Property(pi => pi.VariantName)
+            .HasMaxLength(250);
+
+        builder.Property(pi => pi.VariantSKU)
+            .HasMaxLength(50);
+
+        builder.Property(pi => pi.VariantAttributesJson)
+            .HasMaxLength(2000);
+
         builder.HasOne(pi => pi.Purchase)
             .WithMany(p => p.PurchaseItems)
             .HasForeignKey(pi => pi.PurchaseId)
@@ -26,7 +35,13 @@ public class PurchaseItemConfiguration : IEntityTypeConfiguration<PurchaseItem>
             .HasForeignKey(pi => pi.ProductId)
             .OnDelete(DeleteBehavior.Restrict);
 
+        builder.HasOne(pi => pi.ProductVariant)
+            .WithMany(v => v.PurchaseItems)
+            .HasForeignKey(pi => pi.ProductVariantId)
+            .OnDelete(DeleteBehavior.Restrict);
+
         builder.HasIndex(pi => pi.ProductId);
+        builder.HasIndex(pi => pi.ProductVariantId);
         builder.HasIndex(pi => pi.PurchaseId);
     }
 }
