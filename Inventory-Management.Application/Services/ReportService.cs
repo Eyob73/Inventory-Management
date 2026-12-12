@@ -406,12 +406,20 @@ public class ReportService : IReportService
                 .Select(g => new { VariantId = g.Key, Qty = g.Sum(x => x.Quantity) })
                 .ToDictionaryAsync(x => x.VariantId, x => x.Qty, cancellationToken);
 
+            var tenantId = _currentTenant?.TenantId;
             var variantsList = await _variants.Query()
+                .IgnoreQueryFilters()
                 .AsNoTracking()
                 .Include(v => v.Product)
                     .ThenInclude(p => p!.Category)
-                .Where(v => v.Product != null && !v.Product.IsDeleted)
+                .Where(v => v.Product != null
+                    && !v.Product.IsDeleted
+                    && (!tenantId.HasValue || v.TenantId == tenantId))
                 .ToListAsync(cancellationToken);
+
+            variantsList = variantsList
+                .Where(v => !v.IsDeleted || soldByVariant.ContainsKey(v.Id) || purchasedByVariant.ContainsKey(v.Id))
+                .ToList();
 
             if (filter.ProductId.HasValue)
                 variantsList = variantsList.Where(v => v.ProductId == filter.ProductId.Value).ToList();
@@ -1242,7 +1250,11 @@ public class ReportService : IReportService
         var dict = new Dictionary<Guid, decimal>();
         if (_variants != null)
         {
-            var variantRows = await _variants.Query().AsNoTracking()
+            var tenantId = _currentTenant?.TenantId;
+            var variantRows = await _variants.Query()
+                .IgnoreQueryFilters()
+                .AsNoTracking()
+                .Where(v => !tenantId.HasValue || v.TenantId == tenantId)
                 .Select(v => new { v.Id, v.Cost, v.PurchasePrice })
                 .ToListAsync(ct);
 

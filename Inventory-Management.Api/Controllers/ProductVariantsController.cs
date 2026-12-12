@@ -1,3 +1,4 @@
+using System.Security.Claims;
 using Inventory_Management.Application.DTOs.Common;
 using Inventory_Management.Application.DTOs.Product;
 using Inventory_Management.Application.Interfaces.Services;
@@ -171,16 +172,20 @@ public class ProductVariantsController : ControllerBase
 
     [HttpDelete("variants/{id:guid}")]
     [Authorize(Roles = "Admin,Manager")]
-    [EndpointSummary("Delete a product variant if it has no transaction history")]
-    [ProducesResponseType(StatusCodes.Status204NoContent)]
+    [EndpointSummary("Remove a product variant safely (soft-delete if it has transaction history, permanent delete otherwise)")]
+    [ProducesResponseType(typeof(DeleteVariantResultDto), StatusCodes.Status200OK)]
     [ProducesResponseType(StatusCodes.Status400BadRequest)]
     [ProducesResponseType(StatusCodes.Status404NotFound)]
-    public async Task<IActionResult> Delete(Guid id, CancellationToken cancellationToken = default)
+    public async Task<ActionResult<DeleteVariantResultDto>> Delete(Guid id, CancellationToken cancellationToken = default)
     {
         try
         {
-            await _variantService.DeleteVariantAsync(id, cancellationToken);
-            return NoContent();
+            var performedBy = User?.FindFirstValue(ClaimTypes.Name)
+                ?? User?.Identity?.Name
+                ?? User?.FindFirstValue(ClaimTypes.Email)
+                ?? User?.FindFirstValue(ClaimTypes.NameIdentifier);
+            var result = await _variantService.DeleteVariantAsync(id, performedBy, cancellationToken);
+            return Ok(result);
         }
         catch (KeyNotFoundException ex)
         {

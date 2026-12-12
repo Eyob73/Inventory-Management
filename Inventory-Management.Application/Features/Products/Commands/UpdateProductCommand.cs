@@ -11,7 +11,7 @@ using Microsoft.EntityFrameworkCore;
 
 namespace Inventory_Management.Application.Features.Products.Commands;
 
-public record UpdateProductCommand(UpdateProductDto Dto) : IRequest<ProductDto>;
+public record UpdateProductCommand(UpdateProductDto Dto, string? PerformedBy = null) : IRequest<ProductDto>;
 
 public class UpdateProductCommandHandler : IRequestHandler<UpdateProductCommand, ProductDto>
 {
@@ -158,7 +158,7 @@ public class UpdateProductCommandHandler : IRequestHandler<UpdateProductCommand,
                         parsedVariants ?? [],
                         variantImages,
                         isNewProduct: false,
-                        createdBy: "System",
+                        createdBy: command.PerformedBy ?? "System",
                         cancellationToken: cancellationToken);
                 }
             }

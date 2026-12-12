@@ -133,6 +133,17 @@ public class SetVariantStatusDto
     public bool IsActive { get; set; }
 }
 
+public class DeleteVariantResultDto
+{
+    public Guid VariantId { get; set; }
+    public Guid ProductId { get; set; }
+    public string VariantName { get; set; } = string.Empty;
+    public string SKU { get; set; } = string.Empty;
+    public bool SoftDeleted { get; set; }
+    public bool PermanentlyDeleted { get; set; }
+    public string Message { get; set; } = string.Empty;
+}
+
 public class ProductVariantSearchFilterDto
 {
     public Guid? ProductId { get; set; }

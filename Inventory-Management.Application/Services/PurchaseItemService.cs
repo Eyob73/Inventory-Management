@@ -3,6 +3,7 @@ using Inventory_Management.Application.Interfaces.Repositories;
 using Inventory_Management.Application.Interfaces.Services;
 using Inventory_Management.Domain.Entities;
 using Inventory_Management.Domain.Enums;
+using Microsoft.EntityFrameworkCore;
 
 namespace Inventory_Management.Application.Services;
 
@@ -11,15 +12,18 @@ public class PurchaseItemService : IPurchaseItemService
     private readonly IGenericRepository<PurchaseItem> _purchaseItemRepository;
     private readonly IPurchaseRepository _purchaseRepository;
     private readonly IUnitOfWork _unitOfWork;
+    private readonly IGenericRepository<ProductVariant>? _variantRepository;
 
     public PurchaseItemService(
         IGenericRepository<PurchaseItem> purchaseItemRepository,
         IPurchaseRepository purchaseRepository,
-        IUnitOfWork unitOfWork)
+        IUnitOfWork unitOfWork,
+        IGenericRepository<ProductVariant>? variantRepository = null)
     {
         _purchaseItemRepository = purchaseItemRepository;
         _purchaseRepository = purchaseRepository;
         _unitOfWork = unitOfWork;
+        _variantRepository = variantRepository;
     }
 
     public async Task<PurchaseItemDto> GetByIdAsync(Guid id)
@@ -38,13 +42,16 @@ public class PurchaseItemService : IPurchaseItemService
     public async Task<PurchaseItemDto> AddAsync(CreatePurchaseItemDto dto)
     {
         await EnsureDraftPurchaseAsync(dto.PurchaseId);
+        var variant = await ValidateVariantIfProvidedAsync(dto.ProductId, dto.ProductVariantId);
 
         var item = new PurchaseItem
         {
             Id = Guid.NewGuid(),
             PurchaseId = dto.PurchaseId,
             ProductId = dto.ProductId,
-            ProductVariantId = dto.ProductVariantId,
+            ProductVariantId = variant?.Id ?? dto.ProductVariantId,
+            VariantName = variant?.Name,
+            VariantSKU = variant?.SKU,
             Quantity = dto.Quantity,
             UnitCost = dto.UnitCost,
             TotalCost = dto.Quantity * dto.UnitCost
@@ -60,10 +67,21 @@ public class PurchaseItemService : IPurchaseItemService
             ?? throw new KeyNotFoundException($"PurchaseItem with ID {dto.Id} not found.");
 
         await EnsureDraftPurchaseAsync(item.PurchaseId);
+        var variant = await ValidateVariantIfProvidedAsync(dto.ProductId, dto.ProductVariantId);
 
         item.PurchaseId = dto.PurchaseId;
         item.ProductId = dto.ProductId;
-        item.ProductVariantId = dto.ProductVariantId;
+        item.ProductVariantId = variant?.Id ?? dto.ProductVariantId;
+        if (variant != null)
+        {
+            item.VariantName = variant.Name;
+            item.VariantSKU = variant.SKU;
+        }
+        else if (!dto.ProductVariantId.HasValue)
+        {
+            item.VariantName = null;
+            item.VariantSKU = null;
+        }
         item.Quantity = dto.Quantity;
         item.UnitCost = dto.UnitCost;
         item.TotalCost = dto.Quantity * dto.UnitCost;
@@ -71,6 +89,25 @@ public class PurchaseItemService : IPurchaseItemService
         await _purchaseItemRepository.UpdateAsync(item);
         await _unitOfWork.SaveChangesAsync();
         return MapToDto(item);
+    }
+
+    private async Task<ProductVariant?> ValidateVariantIfProvidedAsync(Guid productId, Guid? variantId)
+    {
+        if (!variantId.HasValue || variantId.Value == Guid.Empty || _variantRepository == null)
+        {
+            return null;
+        }
+
+        var variant = await _variantRepository.Query()
+            .FirstOrDefaultAsync(v => v.Id == variantId.Value && v.ProductId == productId && !v.IsDeleted)
+            ?? throw new KeyNotFoundException($"Variant with ID {variantId} was not found or has been removed.");
+
+        if (!variant.IsActive)
+        {
+            throw new InvalidOperationException($"Variant '{variant.Name}' is inactive and cannot be added to purchases.");
+        }
+
+        return variant;
     }
 
     public async Task DeleteAsync(Guid id)

@@ -2,6 +2,7 @@ using System.Text.Json;
 using System.Text.RegularExpressions;
 using Inventory_Management.Application.Common;
 using Inventory_Management.Application.DTOs.Common;
+using Inventory_Management.Application.DTOs.Notification;
 using Inventory_Management.Application.DTOs.Product;
 using Inventory_Management.Application.Interfaces.Repositories;
 using Inventory_Management.Application.Interfaces.Services;
@@ -27,6 +28,8 @@ public class ProductVariantService : IProductVariantService
     private readonly IUnitOfWork _unitOfWork;
     private readonly IFileStorageService _fileStorageService;
     private readonly ICurrentTenant? _currentTenant;
+    private readonly INotificationService? _notificationService;
+    private readonly IBackgroundTaskQueue? _taskQueue;
     private readonly ILogger<ProductVariantService> _logger;
 
     public ProductVariantService(
@@ -42,7 +45,9 @@ public class ProductVariantService : IProductVariantService
         IUnitOfWork unitOfWork,
         IFileStorageService fileStorageService,
         ILogger<ProductVariantService> logger,
-        ICurrentTenant? currentTenant = null)
+        ICurrentTenant? currentTenant = null,
+        INotificationService? notificationService = null,
+        IBackgroundTaskQueue? taskQueue = null)
     {
         _productRepository = productRepository;
         _variantRepository = variantRepository;
@@ -57,6 +62,8 @@ public class ProductVariantService : IProductVariantService
         _fileStorageService = fileStorageService;
         _logger = logger;
         _currentTenant = currentTenant;
+        _notificationService = notificationService;
+        _taskQueue = taskQueue;
     }
 
     public async Task<IReadOnlyList<VariantAttributeDto>> GetTenantAttributesAsync(CancellationToken cancellationToken = default)
@@ -328,33 +335,94 @@ public class ProductVariantService : IProductVariantService
         return await GetByIdAsync(variantId, includeCost: true, cancellationToken);
     }
 
-    public async Task DeleteVariantAsync(Guid variantId, CancellationToken cancellationToken = default)
+    public async Task<DeleteVariantResultDto> DeleteVariantAsync(
+        Guid variantId,
+        string? performedBy = null,
+        CancellationToken cancellationToken = default)
     {
+        ProductVariant? targetVariant = null;
+        Product? parentProduct = null;
+        bool hasHistory = false;
+
         await _unitOfWork.ExecuteInTransactionAsync(async () =>
         {
             var variant = await QueryVariantsWithDetails()
                 .FirstOrDefaultAsync(v => v.Id == variantId, cancellationToken)
                 ?? throw new KeyNotFoundException($"Product variant {variantId} not found.");
 
+            targetVariant = variant;
             var historyIds = await GetVariantsWithHistoryAsync([variantId], cancellationToken);
-            if (historyIds.Contains(variantId))
+            hasHistory = historyIds.Contains(variantId);
+
+            parentProduct = await _productRepository.GetByIdAsync(variant.ProductId);
+
+            if (hasHistory)
             {
-                throw new InvalidOperationException(
-                    $"Cannot delete variant '{variant.Name}' ({variant.SKU}) because it has existing sales, purchase, or inventory history. Deactivate it instead.");
+                await SoftDeleteVariantInternalAsync(variant);
+            }
+            else
+            {
+                await HardDeleteVariantInternalAsync(variant, cancellationToken);
             }
 
-            var product = await _productRepository.GetByIdAsync(variant.ProductId);
-            await SoftDeleteVariantInternalAsync(variant);
             await _unitOfWork.SaveChangesAsync(cancellationToken);
 
-            if (product != null)
+            if (parentProduct != null)
             {
-                await SyncProductParentAggregatesAsync(product, cancellationToken);
+                await SyncProductParentAggregatesAsync(parentProduct, cancellationToken);
                 await _unitOfWork.SaveChangesAsync(cancellationToken);
             }
         }, cancellationToken);
 
-        _logger.LogInformation("Deleted product variant {VariantId}", variantId);
+        var actor = string.IsNullOrWhiteSpace(performedBy) ? "System" : performedBy.Trim();
+        var actionLabel = hasHistory ? "Archived (SoftDeleted)" : "PermanentlyDeleted";
+        var variantName = targetVariant!.Name;
+        var sku = targetVariant.SKU;
+        var productName = parentProduct?.Name ?? targetVariant.Product?.Name ?? "Product";
+
+        _logger.LogInformation(
+            "Product variant {Action}: VariantId={VariantId}, ProductId={ProductId}, SKU={SKU}, Name={VariantName}, PerformedBy={PerformedBy}, TenantId={TenantId}",
+            actionLabel,
+            targetVariant.Id,
+            targetVariant.ProductId,
+            sku,
+            variantName,
+            actor,
+            targetVariant.TenantId ?? _currentTenant?.TenantId);
+
+        var message = hasHistory
+            ? $"Variant '{variantName}' ({sku}) was archived from active inventory because it has historical transactions. Historical sales, purchases, and stock records remain preserved."
+            : $"Variant '{variantName}' ({sku}) had no transaction history and was permanently deleted.";
+
+        await NotificationDispatchHelper.TryQueueRolesNotificationAsync(
+            _taskQueue,
+            _notificationService,
+            targetVariant.TenantId ?? _currentTenant?.TenantId,
+            ["Admin", "Manager"],
+            new NotificationDto
+            {
+                Title = hasHistory ? "Variant Archived" : "Variant Deleted",
+                Message = hasHistory
+                    ? $"Variant '{variantName}' ({sku}) of '{productName}' was archived by {actor}; historical transactions remain preserved."
+                    : $"Variant '{variantName}' ({sku}) of '{productName}' was permanently deleted by {actor}.",
+                Type = "warning",
+                Icon = "inventory_2",
+                RelatedEntityId = targetVariant.ProductId,
+                RelatedEntityType = "Product",
+                Link = $"/products/{targetVariant.ProductId}"
+            },
+            cancellationToken: cancellationToken);
+
+        return new DeleteVariantResultDto
+        {
+            VariantId = targetVariant.Id,
+            ProductId = targetVariant.ProductId,
+            VariantName = variantName,
+            SKU = sku,
+            SoftDeleted = hasHistory,
+            PermanentlyDeleted = !hasHistory,
+            Message = message
+        };
     }
 
     public async Task SyncProductVariantsAsync(
@@ -368,13 +436,7 @@ public class ProductVariantService : IProductVariantService
         var requested = requestedVariants ?? [];
         if (product.HasVariants && requested.Count == 0 && !isNewProduct)
         {
-            // Keep explicit behavior: if user edits with HasVariants=true and sends empty list, check existing
-            var hasExisting = await _variantRepository.Query()
-                .AnyAsync(v => v.ProductId == product.Id, cancellationToken);
-            if (!hasExisting)
-            {
-                throw new ArgumentException("A product with variants enabled must have at least one variant combination.");
-            }
+            throw new ArgumentException("A product with variants enabled must have at least one variant combination. Disable variants if you want to convert it to a simple product.");
         }
 
         if (product.HasVariants && requested.Count == 0 && isNewProduct)
@@ -389,25 +451,42 @@ public class ProductVariantService : IProductVariantService
                 .Where(v => v.ProductId == product.Id)
                 .ToListAsync(cancellationToken);
 
+        var removedAuditEntries = new List<(string Name, string SKU, bool SoftDeleted)>();
+        var actor = string.IsNullOrWhiteSpace(createdBy) ? "System" : createdBy.Trim();
+
         if (!product.HasVariants)
         {
-            // Disabling variants: ensure none of the existing variants have history before soft-deleting them
+            // Disabling variants: safely archive variants that have transaction history and permanently delete unreferenced ones
             if (existingVariants.Count > 0)
             {
                 var historyIds = await GetVariantsWithHistoryAsync(existingVariants.Select(v => v.Id).ToList(), cancellationToken);
-                var locked = existingVariants.FirstOrDefault(v => historyIds.Contains(v.Id));
-                if (locked != null)
-                {
-                    throw new InvalidOperationException(
-                        $"Cannot disable variants because variant '{locked.Name}' ({locked.SKU}) has transaction history.");
-                }
 
                 foreach (var oldVariant in existingVariants)
                 {
-                    await SoftDeleteVariantInternalAsync(oldVariant);
+                    var isArchived = historyIds.Contains(oldVariant.Id);
+                    if (isArchived)
+                    {
+                        await SoftDeleteVariantInternalAsync(oldVariant);
+                    }
+                    else
+                    {
+                        await HardDeleteVariantInternalAsync(oldVariant, cancellationToken);
+                    }
+
+                    removedAuditEntries.Add((oldVariant.Name, oldVariant.SKU, isArchived));
+                    _logger.LogInformation(
+                        "Variant {Action} on disabling variants: VariantId={VariantId}, ProductId={ProductId}, SKU={SKU}, Name={VariantName}, PerformedBy={PerformedBy}, TenantId={TenantId}",
+                        isArchived ? "Archived (SoftDeleted)" : "PermanentlyDeleted",
+                        oldVariant.Id,
+                        product.Id,
+                        oldVariant.SKU,
+                        oldVariant.Name,
+                        actor,
+                        product.TenantId ?? _currentTenant?.TenantId);
                 }
 
                 await _unitOfWork.SaveChangesAsync(cancellationToken);
+                await DispatchBulkRemovalAuditAsync(product, removedAuditEntries, actor, "when disabling variants on product", cancellationToken);
             }
 
             return;
@@ -426,20 +505,34 @@ public class ProductVariantService : IProductVariantService
         if (variantsToDelete.Count > 0)
         {
             var historyIds = await GetVariantsWithHistoryAsync(variantsToDelete.Select(v => v.Id).ToList(), cancellationToken);
-            var blocked = variantsToDelete.FirstOrDefault(v => historyIds.Contains(v.Id));
-            if (blocked != null)
-            {
-                throw new InvalidOperationException(
-                    $"Cannot remove variant '{blocked.Name}' ({blocked.SKU}) because it has transaction history. Deactivate it instead.");
-            }
 
             foreach (var variant in variantsToDelete)
             {
-                await SoftDeleteVariantInternalAsync(variant);
+                var isArchived = historyIds.Contains(variant.Id);
+                if (isArchived)
+                {
+                    await SoftDeleteVariantInternalAsync(variant);
+                }
+                else
+                {
+                    await HardDeleteVariantInternalAsync(variant, cancellationToken);
+                }
+
+                removedAuditEntries.Add((variant.Name, variant.SKU, isArchived));
+                _logger.LogInformation(
+                    "Variant {Action} during product update: VariantId={VariantId}, ProductId={ProductId}, SKU={SKU}, Name={VariantName}, PerformedBy={PerformedBy}, TenantId={TenantId}",
+                    isArchived ? "Archived (SoftDeleted)" : "PermanentlyDeleted",
+                    variant.Id,
+                    product.Id,
+                    variant.SKU,
+                    variant.Name,
+                    actor,
+                    product.TenantId ?? _currentTenant?.TenantId);
             }
 
-            // Persist soft-deletes first so freed SKUs, barcodes, and combination keys don't conflict on inserts/updates
+            // Persist removals first so freed SKUs, barcodes, and combination keys don't conflict on inserts/updates
             await _unitOfWork.SaveChangesAsync(cancellationToken);
+            await DispatchBulkRemovalAuditAsync(product, removedAuditEntries, actor, "during product update", cancellationToken);
         }
 
         // Local caches for attribute resolution within this transaction
@@ -791,22 +884,91 @@ public class ProductVariantService : IProductVariantService
 
     private async Task SoftDeleteVariantInternalAsync(ProductVariant variant)
     {
-        if (!string.IsNullOrWhiteSpace(variant.ImageUrl))
-        {
-            _fileStorageService.DeleteProductImage(variant.ImageUrl);
-        }
+        var now = DateTime.UtcNow;
+        variant.IsActive = false;
+        variant.IsDeleted = true;
+        variant.DeletedAt = now;
+        variant.UpdatedAt = now;
+        await _variantRepository.UpdateAsync(variant);
 
-        var links = variant.VariantAttributeValues?.ToList()
+        var links = variant.VariantAttributeValues?.Where(l => !l.IsDeleted).ToList()
             ?? await _variantAttributeValueRepository.Query()
-                .Where(l => l.ProductVariantId == variant.Id)
+                .Where(l => l.ProductVariantId == variant.Id && !l.IsDeleted)
                 .ToListAsync();
 
         foreach (var link in links)
         {
             await _variantAttributeValueRepository.SoftDeleteAsync(link.Id);
         }
+    }
 
-        await _variantRepository.SoftDeleteAsync(variant.Id);
+    private async Task HardDeleteVariantInternalAsync(
+        ProductVariant variant,
+        CancellationToken cancellationToken)
+    {
+        var tenantId = variant.TenantId ?? _currentTenant?.TenantId;
+
+        if (!string.IsNullOrWhiteSpace(variant.ImageUrl))
+        {
+            var stillReferenced = await _variantRepository.Query()
+                .IgnoreQueryFilters()
+                .AnyAsync(v => v.Id != variant.Id && v.ImageUrl == variant.ImageUrl, cancellationToken);
+            if (!stillReferenced)
+            {
+                _fileStorageService.DeleteProductImage(variant.ImageUrl);
+            }
+        }
+
+        var linkIds = await _variantAttributeValueRepository.Query()
+            .IgnoreQueryFilters()
+            .Where(l => l.ProductVariantId == variant.Id && (!tenantId.HasValue || l.TenantId == tenantId))
+            .Select(l => l.Id)
+            .ToListAsync(cancellationToken);
+
+        foreach (var linkId in linkIds)
+        {
+            await _variantAttributeValueRepository.HardDeleteAsync(linkId);
+        }
+
+        await _variantRepository.HardDeleteAsync(variant.Id);
+    }
+
+    private async Task DispatchBulkRemovalAuditAsync(
+        Product product,
+        List<(string Name, string SKU, bool SoftDeleted)> removed,
+        string actor,
+        string contextNote,
+        CancellationToken cancellationToken)
+    {
+        if (removed.Count == 0 || _notificationService == null)
+        {
+            return;
+        }
+
+        var archived = removed.Where(r => r.SoftDeleted).Select(r => $"{r.Name} ({r.SKU})").ToList();
+        var deleted = removed.Where(r => !r.SoftDeleted).Select(r => $"{r.Name} ({r.SKU})").ToList();
+        var parts = new List<string>();
+        if (archived.Count > 0)
+            parts.Add($"archived with history preserved: {string.Join(", ", archived)}");
+        if (deleted.Count > 0)
+            parts.Add($"permanently deleted: {string.Join(", ", deleted)}");
+
+        await NotificationDispatchHelper.TryQueueRolesNotificationAsync(
+            _taskQueue,
+            _notificationService,
+            product.TenantId ?? _currentTenant?.TenantId,
+            ["Admin", "Manager"],
+            new NotificationDto
+            {
+                Title = "Product Variants Removed",
+                Message = $"Updated '{product.Name}' ({contextNote}) by {actor} — {string.Join("; ", parts)}.",
+                Type = "warning",
+                Icon = "inventory_2",
+                RelatedEntityId = product.Id,
+                RelatedEntityType = "Product",
+                Link = $"/products/{product.Id}"
+            },
+            cancellationToken: cancellationToken);
     }
 
     private async Task SyncProductParentAggregatesAsync(Product product, CancellationToken cancellationToken)
@@ -817,7 +979,7 @@ public class ProductVariantService : IProductVariantService
         }
 
         var variants = await _variantRepository.Query()
-            .Where(v => v.ProductId == product.Id)
+            .Where(v => v.ProductId == product.Id && !v.IsDeleted)
             .ToListAsync(cancellationToken);
 
         product.QuantityInStock = variants.Sum(v => v.StockQuantity);
@@ -1114,7 +1276,8 @@ public class ProductVariantService : IProductVariantService
             .Include(v => v.Product)
             .Include(v => v.VariantAttributeValues.Where(l => !l.IsDeleted))
                 .ThenInclude(l => l.VariantAttributeValue!)
-                    .ThenInclude(val => val.VariantAttribute);
+                    .ThenInclude(val => val.VariantAttribute)
+            .Where(v => !v.IsDeleted && v.Product != null && !v.Product.IsDeleted);
     }
 
     private async Task<HashSet<Guid>> GetVariantsWithHistoryAsync(
