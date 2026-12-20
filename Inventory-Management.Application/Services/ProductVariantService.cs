@@ -25,6 +25,7 @@ public class ProductVariantService : IProductVariantService
     private readonly IGenericRepository<PurchaseItem> _purchaseItemRepository;
     private readonly IGenericRepository<InventoryTransaction> _transactionRepository;
     private readonly IGenericRepository<StockBatch>? _stockBatchRepository;
+    private readonly IBottleInventorySyncService? _bottleSyncService;
     private readonly IGenericRepository<Tenant> _tenantRepository;
     private readonly IUnitOfWork _unitOfWork;
     private readonly IFileStorageService _fileStorageService;
@@ -49,7 +50,8 @@ public class ProductVariantService : IProductVariantService
         ICurrentTenant? currentTenant = null,
         INotificationService? notificationService = null,
         IBackgroundTaskQueue? taskQueue = null,
-        IGenericRepository<StockBatch>? stockBatchRepository = null)
+        IGenericRepository<StockBatch>? stockBatchRepository = null,
+        IBottleInventorySyncService? bottleSyncService = null)
     {
         _productRepository = productRepository;
         _variantRepository = variantRepository;
@@ -60,6 +62,7 @@ public class ProductVariantService : IProductVariantService
         _purchaseItemRepository = purchaseItemRepository;
         _transactionRepository = transactionRepository;
         _stockBatchRepository = stockBatchRepository;
+        _bottleSyncService = bottleSyncService;
         _tenantRepository = tenantRepository;
         _unitOfWork = unitOfWork;
         _fileStorageService = fileStorageService;
@@ -739,6 +742,20 @@ public class ProductVariantService : IProductVariantService
                         CreatedAt = now,
                         CreatedBy = createdBy ?? "System"
                     });
+
+                    if (_bottleSyncService != null)
+                    {
+                        await _bottleSyncService.ApplyInventoryStockDeltaAsync(
+                            product,
+                            openingStock,
+                            referenceType: "OpeningStock",
+                            referenceId: newVariant.Id,
+                            notes: $"Opening stock for variant {newVariant.Name} ({newVariant.SKU})",
+                            createdBy: createdBy ?? "System",
+                            idempotencyKey: $"opening:variant:{newVariant.Id}",
+                            transactionTypeOverride: BottleTransactionType.Received,
+                            cancellationToken: cancellationToken);
+                    }
                 }
             }
         }
@@ -859,6 +876,20 @@ public class ProductVariantService : IProductVariantService
                 CreatedAt = now,
                 CreatedBy = "System"
             });
+
+            if (_bottleSyncService != null)
+            {
+                await _bottleSyncService.ApplyInventoryStockDeltaAsync(
+                    product,
+                    openingStock,
+                    referenceType: "OpeningStock",
+                    referenceId: variant.Id,
+                    notes: $"Opening stock for variant {variant.Name} ({variant.SKU})",
+                    createdBy: "System",
+                    idempotencyKey: $"opening:variant:{variant.Id}",
+                    transactionTypeOverride: BottleTransactionType.Received,
+                    cancellationToken: cancellationToken);
+            }
         }
 
         await _unitOfWork.SaveChangesAsync(cancellationToken);

@@ -131,11 +131,34 @@ namespace Inventory_Management.Infrastructure.Migrations
                     b.Property<int>("WithCustomers")
                         .HasColumnType("integer");
 
+                    b.Property<uint>("xmin")
+                        .IsConcurrencyToken()
+                        .ValueGeneratedOnAddOrUpdate()
+                        .HasColumnType("xid")
+                        .HasColumnName("xmin");
+
                     b.HasKey("Id");
 
                     b.HasIndex("BottleTypeId");
 
-                    b.ToTable("BottleInventories");
+                    b.HasIndex("TenantId");
+
+                    b.HasIndex("TenantId", "BottleTypeId")
+                        .IsUnique()
+                        .HasFilter("\"TenantId\" IS NOT NULL");
+
+                    b.ToTable("BottleInventories", t =>
+                        {
+                            t.HasCheckConstraint("CK_BottleInventories_DamagedBottles_NonNegative", "\"DamagedBottles\" >= 0");
+
+                            t.HasCheckConstraint("CK_BottleInventories_EmptyBottles_NonNegative", "\"EmptyBottles\" >= 0");
+
+                            t.HasCheckConstraint("CK_BottleInventories_FullBottles_NonNegative", "\"FullBottles\" >= 0");
+
+                            t.HasCheckConstraint("CK_BottleInventories_LostBottles_NonNegative", "\"LostBottles\" >= 0");
+
+                            t.HasCheckConstraint("CK_BottleInventories_WithCustomers_NonNegative", "\"WithCustomers\" >= 0");
+                        });
                 });
 
             modelBuilder.Entity("Inventory_Management.Domain.Entities.BottleTransaction", b =>
@@ -160,9 +183,25 @@ namespace Inventory_Management.Infrastructure.Migrations
                     b.Property<decimal>("DepositAmount")
                         .HasColumnType("decimal(18,2)");
 
+                    b.Property<string>("IdempotencyKey")
+                        .HasMaxLength(128)
+                        .HasColumnType("character varying(128)");
+
+                    b.Property<int?>("NewEmptyBottles")
+                        .HasColumnType("integer");
+
+                    b.Property<int?>("NewFullBottles")
+                        .HasColumnType("integer");
+
                     b.Property<string>("Notes")
                         .HasMaxLength(500)
                         .HasColumnType("character varying(500)");
+
+                    b.Property<int?>("PreviousEmptyBottles")
+                        .HasColumnType("integer");
+
+                    b.Property<int?>("PreviousFullBottles")
+                        .HasColumnType("integer");
 
                     b.Property<int>("Quantity")
                         .HasColumnType("integer");
@@ -184,7 +223,17 @@ namespace Inventory_Management.Infrastructure.Migrations
 
                     b.HasIndex("BottleTypeId");
 
+                    b.HasIndex("CreatedAt");
+
                     b.HasIndex("CustomerId");
+
+                    b.HasIndex("ReferenceId");
+
+                    b.HasIndex("TenantId");
+
+                    b.HasIndex("TenantId", "IdempotencyKey")
+                        .IsUnique()
+                        .HasFilter("\"TenantId\" IS NOT NULL AND \"IdempotencyKey\" IS NOT NULL");
 
                     b.ToTable("BottleTransactions");
                 });
@@ -352,13 +401,34 @@ namespace Inventory_Management.Infrastructure.Migrations
                     b.Property<decimal>("TotalDeposit")
                         .HasColumnType("decimal(18,2)");
 
+                    b.Property<uint>("xmin")
+                        .IsConcurrencyToken()
+                        .ValueGeneratedOnAddOrUpdate()
+                        .HasColumnType("xid")
+                        .HasColumnName("xmin");
+
                     b.HasKey("Id");
 
                     b.HasIndex("BottleTypeId");
 
                     b.HasIndex("CustomerId");
 
-                    b.ToTable("CustomerBottleBalances");
+                    b.HasIndex("TenantId");
+
+                    b.HasIndex("TenantId", "BottleTypeId")
+                        .IsUnique()
+                        .HasFilter("\"TenantId\" IS NOT NULL AND \"CustomerId\" IS NULL");
+
+                    b.HasIndex("TenantId", "CustomerId", "BottleTypeId")
+                        .IsUnique()
+                        .HasFilter("\"TenantId\" IS NOT NULL AND \"CustomerId\" IS NOT NULL");
+
+                    b.ToTable("CustomerBottleBalances", t =>
+                        {
+                            t.HasCheckConstraint("CK_CustomerBottleBalances_Balance_NonNegative", "\"Balance\" >= 0");
+
+                            t.HasCheckConstraint("CK_CustomerBottleBalances_TotalDeposit_NonNegative", "\"TotalDeposit\" >= 0");
+                        });
                 });
 
             modelBuilder.Entity("Inventory_Management.Domain.Entities.InventoryTransaction", b =>

@@ -28,10 +28,15 @@ public class BottleTransaction : IMultiTenant
     public BottleTransactionType TransactionType { get; set; }
     
     public int Quantity { get; set; }
+    public int? PreviousFullBottles { get; set; }
+    public int? NewFullBottles { get; set; }
+    public int? PreviousEmptyBottles { get; set; }
+    public int? NewEmptyBottles { get; set; }
     public decimal DepositAmount { get; set; }
     
     public string? ReferenceType { get; set; }
     public Guid? ReferenceId { get; set; }
+    public string? IdempotencyKey { get; set; }
     
     public string? Notes { get; set; }
     public DateTime CreatedAt { get; set; } = DateTime.UtcNow;

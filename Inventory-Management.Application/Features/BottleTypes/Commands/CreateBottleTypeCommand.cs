@@ -18,29 +18,40 @@ public class CreateBottleTypeCommandHandler : IRequestHandler<CreateBottleTypeCo
 {
     private readonly IGenericRepository<BottleType> _repository;
     private readonly IGenericRepository<Inventory_Management.Domain.Entities.BottleInventory> _inventoryRepo;
+    private readonly IGenericRepository<BottleTransaction>? _txRepo;
     private readonly IUnitOfWork _unitOfWork;
 
-    public CreateBottleTypeCommandHandler(IGenericRepository<BottleType> repository, IGenericRepository<Inventory_Management.Domain.Entities.BottleInventory> inventoryRepo, IUnitOfWork unitOfWork)
+    public CreateBottleTypeCommandHandler(
+        IGenericRepository<BottleType> repository,
+        IGenericRepository<Inventory_Management.Domain.Entities.BottleInventory> inventoryRepo,
+        IUnitOfWork unitOfWork,
+        IGenericRepository<BottleTransaction>? txRepo = null)
     {
         _repository = repository;
         _inventoryRepo = inventoryRepo;
         _unitOfWork = unitOfWork;
+        _txRepo = txRepo;
     }
 
     public async Task<Guid> Handle(CreateBottleTypeCommand request, CancellationToken cancellationToken)
     {
+        if (string.IsNullOrWhiteSpace(request.Name))
+            throw new ArgumentException("Bottle type name is required.");
+        if (request.DepositAmount < 0)
+            throw new ArgumentException("Deposit amount cannot be negative.");
+        if (request.Quantity < 0)
+            throw new ArgumentException("Opening empty bottle quantity cannot be negative.");
+
         var entity = new BottleType
         {
-            Name = request.Name,
+            Name = request.Name.Trim(),
             Description = request.Description,
-            DepositAmount = request.DepositAmount,
+            DepositAmount = Math.Round(request.DepositAmount, 2),
             Capacity = request.Capacity,
             Material = request.Material,
             IsActive = true
         };
 
-                await _repository.AddAsync(entity);
-        
         var inventory = new Inventory_Management.Domain.Entities.BottleInventory
         {
             BottleTypeId = entity.Id,
@@ -48,11 +59,35 @@ public class CreateBottleTypeCommandHandler : IRequestHandler<CreateBottleTypeCo
             FullBottles = 0,
             DamagedBottles = 0,
             LostBottles = 0,
-            WithCustomers = 0
+            WithCustomers = 0,
+            LastUpdatedAt = DateTime.UtcNow
         };
-        await _inventoryRepo.AddAsync(inventory);
 
-        await _unitOfWork.SaveChangesAsync(cancellationToken);
+        await _unitOfWork.ExecuteInTransactionAsync(async () =>
+        {
+            await _repository.AddAsync(entity);
+            await _inventoryRepo.AddAsync(inventory);
+
+            if (request.Quantity > 0 && _txRepo != null)
+            {
+                await _txRepo.AddAsync(new BottleTransaction
+                {
+                    BottleTypeId = entity.Id,
+                    TransactionType = BottleTransactionType.Adjustment,
+                    Quantity = request.Quantity,
+                    PreviousFullBottles = 0,
+                    NewFullBottles = 0,
+                    PreviousEmptyBottles = 0,
+                    NewEmptyBottles = request.Quantity,
+                    ReferenceType = "OpeningBalance",
+                    Notes = $"Opening empty bottle balance (0 -> {request.Quantity})",
+                    CreatedBy = "System",
+                    CreatedAt = DateTime.UtcNow
+                });
+            }
+
+            await _unitOfWork.SaveChangesAsync(cancellationToken);
+        }, cancellationToken);
 
         return entity.Id;
     }

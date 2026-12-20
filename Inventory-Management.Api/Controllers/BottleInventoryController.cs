@@ -34,13 +34,27 @@ public class BottleInventoryController : ControllerBase
         return Ok(await _mediator.Send(new GetPagedBottleInventoryQuery(request)));
     }
 
+    [Authorize(Roles = "Admin,Manager")]
     [HttpPost("adjust")]
     public async Task<ActionResult> Adjust([FromBody] AdjustBottleInventoryCommand command)
     {
-        // Add user info
-        command.User = User.Identity?.Name ?? "System";
-        var result = await _mediator.Send(command);
-        if (!result) return NotFound();
-        return Ok();
+        try
+        {
+            command.User = User.Identity?.Name ?? "System";
+            if (string.IsNullOrWhiteSpace(command.IdempotencyKey))
+                command.IdempotencyKey = Request.Headers["Idempotency-Key"].FirstOrDefault();
+
+            var result = await _mediator.Send(command);
+            if (!result) return NotFound(new { detail = "Bottle inventory record not found." });
+            return Ok();
+        }
+        catch (ArgumentException ex)
+        {
+            return BadRequest(new { detail = ex.Message });
+        }
+        catch (InvalidOperationException ex)
+        {
+            return BadRequest(new { detail = ex.Message });
+        }
     }
 }

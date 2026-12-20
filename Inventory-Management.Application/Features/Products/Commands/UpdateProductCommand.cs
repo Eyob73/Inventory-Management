@@ -99,8 +99,11 @@ public class UpdateProductCommandHandler : IRequestHandler<UpdateProductCommand,
         }
 
         decimal depositAmount = 0;
-        if (dto.IsReturnable && dto.BottleTypeId.HasValue)
+        if (dto.IsReturnable)
         {
+            if (!dto.BottleTypeId.HasValue)
+                throw new ArgumentException("Bottle type is required for returnable products.");
+
             var bt = await _bottleTypeRepository.GetByIdAsync(dto.BottleTypeId.Value)
                 ?? throw new ArgumentException($"Bottle type with ID '{dto.BottleTypeId}' was not found.");
             depositAmount = bt.DepositAmount;

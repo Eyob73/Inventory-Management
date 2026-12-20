@@ -64,7 +64,13 @@ public class GetPagedBottleTransactionsQueryHandler : IRequestHandler<GetPagedBo
                 CustomerName = x.Customer != null ? x.Customer.Name : null,
                 TransactionType = x.TransactionType.ToString(),
                 Quantity = x.Quantity,
+                PreviousFullBottles = x.PreviousFullBottles,
+                NewFullBottles = x.NewFullBottles,
+                PreviousEmptyBottles = x.PreviousEmptyBottles,
+                NewEmptyBottles = x.NewEmptyBottles,
                 DepositAmount = x.DepositAmount,
+                ReferenceType = x.ReferenceType,
+                ReferenceId = x.ReferenceId,
                 Notes = x.Notes,
                 CreatedBy = x.CreatedBy,
                 CreatedAt = x.CreatedAt

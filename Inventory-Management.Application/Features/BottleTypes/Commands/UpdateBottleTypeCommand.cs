@@ -32,32 +32,34 @@ public class UpdateBottleTypeCommandHandler : IRequestHandler<UpdateBottleTypeCo
 
     public async Task<bool> Handle(UpdateBottleTypeCommand request, CancellationToken cancellationToken)
     {
+        if (string.IsNullOrWhiteSpace(request.Name))
+            throw new ArgumentException("Bottle type name is required.");
+        if (request.DepositAmount < 0)
+            throw new ArgumentException("Deposit amount cannot be negative.");
+
         var entity = await _repository.Query().FirstOrDefaultAsync(x => x.Id == request.Id, cancellationToken);
         if (entity == null) return false;
 
-        entity.Name = request.Name;
+        entity.Name = request.Name.Trim();
         entity.Description = request.Description;
-        entity.DepositAmount = request.DepositAmount;
+        entity.DepositAmount = Math.Round(request.DepositAmount, 2);
         entity.Capacity = request.Capacity;
         entity.Material = request.Material;
-                entity.IsActive = request.IsActive;
+        entity.IsActive = request.IsActive;
         entity.UpdatedAt = DateTime.UtcNow;
 
         var inventory = await _inventoryRepo.Query().FirstOrDefaultAsync(x => x.BottleTypeId == request.Id, cancellationToken);
-        if (inventory != null)
-        {
-            inventory.EmptyBottles = request.Quantity;
-        }
-        else
+        if (inventory == null)
         {
             var newInventory = new Inventory_Management.Domain.Entities.BottleInventory
             {
                 BottleTypeId = entity.Id,
-                EmptyBottles = request.Quantity,
+                EmptyBottles = 0,
                 FullBottles = 0,
                 DamagedBottles = 0,
                 LostBottles = 0,
-                WithCustomers = 0
+                WithCustomers = 0,
+                LastUpdatedAt = DateTime.UtcNow
             };
             await _inventoryRepo.AddAsync(newInventory);
         }

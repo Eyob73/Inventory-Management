@@ -27,6 +27,7 @@ public class PurchaseService : IPurchaseService
     private readonly IBackgroundTaskQueue? _taskQueue;
     private readonly IGenericRepository<StockBatch>? _stockBatchRepository;
     private readonly IGenericRepository<StockBatchAllocation>? _stockBatchAllocationRepository;
+    private readonly IBottleInventorySyncService? _bottleSyncService;
 
     public PurchaseService(
         IPurchaseRepository purchaseRepository,
@@ -43,7 +44,8 @@ public class PurchaseService : IPurchaseService
         IBackgroundTaskQueue? taskQueue = null,
         IGenericRepository<ProductVariant>? variantRepository = null,
         IGenericRepository<StockBatch>? stockBatchRepository = null,
-        IGenericRepository<StockBatchAllocation>? stockBatchAllocationRepository = null)
+        IGenericRepository<StockBatchAllocation>? stockBatchAllocationRepository = null,
+        IBottleInventorySyncService? bottleSyncService = null)
     {
         _purchaseRepository = purchaseRepository;
         _purchaseItemRepository = purchaseItemRepository;
@@ -60,6 +62,7 @@ public class PurchaseService : IPurchaseService
         _variantRepository = variantRepository;
         _stockBatchRepository = stockBatchRepository;
         _stockBatchAllocationRepository = stockBatchAllocationRepository;
+        _bottleSyncService = bottleSyncService;
     }
 
     public async Task<PurchaseDto> GetByIdAsync(Guid id)
@@ -276,28 +279,49 @@ public class PurchaseService : IPurchaseService
 
                 if (isBottleManagementEnabled && item.Product != null && item.Product.IsReturnable && item.Product.BottleTypeId.HasValue)
                 {
-                    var bInv = await _bottleInvRepo.Query().FirstOrDefaultAsync(x => x.BottleTypeId == item.Product.BottleTypeId.Value);
-                    if (bInv == null)
-                        throw new InvalidOperationException($"Bottle inventory not found for type {item.Product.BottleTypeId}");
-
-                    if (bInv.EmptyBottles < item.Quantity)
-                        throw new InvalidOperationException($"Not enough empty bottles for '{item.Product.Name}'. Required: {item.Quantity}, Available: {bInv.EmptyBottles}. Shortage: {item.Quantity - bInv.EmptyBottles}");
-
-                    bInv.EmptyBottles -= item.Quantity;
-                    bInv.FullBottles += item.Quantity;
-                    bInv.LastUpdatedAt = DateTime.UtcNow;
-
-                    await _bottleTxRepo.AddAsync(new BottleTransaction
+                    if (_bottleSyncService != null)
                     {
-                        BottleTypeId = item.Product.BottleTypeId.Value,
-                        TransactionType = BottleTransactionType.Received,
-                        ReferenceType = "Purchase",
-                        ReferenceId = purchase.Id,
-                        Quantity = item.Quantity,
-                        Notes = $"Purchase {purchase.PurchaseNumber}",
-                        CreatedBy = createdBy,
-                        CreatedAt = DateTime.UtcNow
-                    });
+                        await _bottleSyncService.ApplyPurchaseExchangeAsync(
+                            tenantId,
+                            item.Product,
+                            item.Quantity,
+                            purchase.Id,
+                            $"Purchase {purchase.PurchaseNumber}",
+                            createdBy,
+                            idempotencyKey: $"purchase:{purchase.Id}:item:{item.Id}:complete");
+                    }
+                    else
+                    {
+                        var bInv = await _bottleInvRepo.Query().FirstOrDefaultAsync(x => x.BottleTypeId == item.Product.BottleTypeId.Value);
+                        if (bInv == null)
+                            throw new InvalidOperationException($"Bottle inventory not found for type {item.Product.BottleTypeId}");
+
+                        if (bInv.EmptyBottles < item.Quantity)
+                            throw new InvalidOperationException($"Not enough empty bottles for '{item.Product.Name}'. Required: {item.Quantity}, Available: {bInv.EmptyBottles}. Shortage: {item.Quantity - bInv.EmptyBottles}");
+
+                        var prevFull = bInv.FullBottles;
+                        var prevEmpty = bInv.EmptyBottles;
+                        bInv.EmptyBottles -= item.Quantity;
+                        bInv.FullBottles += item.Quantity;
+                        bInv.LastUpdatedAt = DateTime.UtcNow;
+
+                        await _bottleTxRepo.AddAsync(new BottleTransaction
+                        {
+                            BottleTypeId = item.Product.BottleTypeId.Value,
+                            TransactionType = BottleTransactionType.Received,
+                            ReferenceType = "Purchase",
+                            ReferenceId = purchase.Id,
+                            Quantity = item.Quantity,
+                            PreviousFullBottles = prevFull,
+                            NewFullBottles = bInv.FullBottles,
+                            PreviousEmptyBottles = prevEmpty,
+                            NewEmptyBottles = bInv.EmptyBottles,
+                            IdempotencyKey = $"purchase:{purchase.Id}:item:{item.Id}:complete",
+                            Notes = $"Purchase {purchase.PurchaseNumber}",
+                            CreatedBy = createdBy,
+                            CreatedAt = DateTime.UtcNow
+                        });
+                    }
                 }
             }
 
@@ -426,28 +450,49 @@ public class PurchaseService : IPurchaseService
 
                 if (isBottleManagementEnabled && item.Product != null && item.Product.IsReturnable && item.Product.BottleTypeId.HasValue)
                 {
-                    var bInv = await _bottleInvRepo.Query().FirstOrDefaultAsync(x => x.BottleTypeId == item.Product.BottleTypeId.Value);
-                    if (bInv == null)
-                        throw new InvalidOperationException($"Bottle inventory not found for type {item.Product.BottleTypeId}");
-
-                    if (bInv.FullBottles < req.Quantity)
-                        throw new InvalidOperationException($"Not enough full bottles to return for '{item.Product.Name}'. Required: {req.Quantity}, Available: {bInv.FullBottles}");
-
-                    bInv.EmptyBottles += req.Quantity;
-                    bInv.FullBottles -= req.Quantity;
-                    bInv.LastUpdatedAt = DateTime.UtcNow;
-
-                    await _bottleTxRepo.AddAsync(new BottleTransaction
+                    if (_bottleSyncService != null)
                     {
-                        BottleTypeId = item.Product.BottleTypeId.Value,
-                        TransactionType = BottleTransactionType.Adjustment,
-                        ReferenceType = "PurchaseReturn",
-                        ReferenceId = purchase.Id,
-                        Quantity = req.Quantity,
-                        Notes = txNotes,
-                        CreatedBy = createdBy,
-                        CreatedAt = DateTime.UtcNow
-                    });
+                        await _bottleSyncService.ReversePurchaseExchangeAsync(
+                            tenantId,
+                            item.Product,
+                            req.Quantity,
+                            "PurchaseReturn",
+                            purchase.Id,
+                            txNotes,
+                            createdBy,
+                            idempotencyKey: $"purchase:{purchase.Id}:item:{item.Id}:ret:{item.ReturnedQuantity}");
+                    }
+                    else
+                    {
+                        var bInv = await _bottleInvRepo.Query().FirstOrDefaultAsync(x => x.BottleTypeId == item.Product.BottleTypeId.Value);
+                        if (bInv == null)
+                            throw new InvalidOperationException($"Bottle inventory not found for type {item.Product.BottleTypeId}");
+
+                        if (bInv.FullBottles < req.Quantity)
+                            throw new InvalidOperationException($"Not enough full bottles to return for '{item.Product.Name}'. Required: {req.Quantity}, Available: {bInv.FullBottles}");
+
+                        var prevFull = bInv.FullBottles;
+                        var prevEmpty = bInv.EmptyBottles;
+                        bInv.EmptyBottles += req.Quantity;
+                        bInv.FullBottles -= req.Quantity;
+                        bInv.LastUpdatedAt = DateTime.UtcNow;
+
+                        await _bottleTxRepo.AddAsync(new BottleTransaction
+                        {
+                            BottleTypeId = item.Product.BottleTypeId.Value,
+                            TransactionType = BottleTransactionType.Adjustment,
+                            ReferenceType = "PurchaseReturn",
+                            ReferenceId = purchase.Id,
+                            Quantity = -req.Quantity,
+                            PreviousFullBottles = prevFull,
+                            NewFullBottles = bInv.FullBottles,
+                            PreviousEmptyBottles = prevEmpty,
+                            NewEmptyBottles = bInv.EmptyBottles,
+                            Notes = txNotes,
+                            CreatedBy = createdBy,
+                            CreatedAt = DateTime.UtcNow
+                        });
+                    }
                 }
             }
 
@@ -556,28 +601,49 @@ public class PurchaseService : IPurchaseService
 
                     if (isBottleManagementEnabled && item.Product != null && item.Product.IsReturnable && item.Product.BottleTypeId.HasValue)
                     {
-                        var bInv = await _bottleInvRepo.Query().FirstOrDefaultAsync(x => x.BottleTypeId == item.Product.BottleTypeId.Value);
-                        if (bInv == null)
-                            throw new InvalidOperationException($"Bottle inventory not found for type {item.Product.BottleTypeId}");
-
-                        if (bInv.FullBottles < unreturnedQty)
-                            throw new InvalidOperationException($"Not enough full bottles to cancel for '{item.Product.Name}'. Required: {unreturnedQty}, Available: {bInv.FullBottles}");
-
-                        bInv.EmptyBottles += unreturnedQty;
-                        bInv.FullBottles -= unreturnedQty;
-                        bInv.LastUpdatedAt = DateTime.UtcNow;
-
-                        await _bottleTxRepo.AddAsync(new BottleTransaction
+                        if (_bottleSyncService != null)
                         {
-                            BottleTypeId = item.Product.BottleTypeId.Value,
-                            TransactionType = BottleTransactionType.Adjustment,
-                            ReferenceType = "Purchase Cancelled",
-                            ReferenceId = purchase.Id,
-                            Quantity = unreturnedQty,
-                            Notes = $"Cancelled Purchase {purchase.PurchaseNumber}",
-                            CreatedBy = createdBy,
-                            CreatedAt = DateTime.UtcNow
-                        });
+                            await _bottleSyncService.ReversePurchaseExchangeAsync(
+                                tenantId,
+                                item.Product,
+                                unreturnedQty,
+                                "Purchase Cancelled",
+                                purchase.Id,
+                                $"Cancelled Purchase {purchase.PurchaseNumber}",
+                                createdBy,
+                                idempotencyKey: $"purchase:{purchase.Id}:item:{item.Id}:cancel");
+                        }
+                        else
+                        {
+                            var bInv = await _bottleInvRepo.Query().FirstOrDefaultAsync(x => x.BottleTypeId == item.Product.BottleTypeId.Value);
+                            if (bInv == null)
+                                throw new InvalidOperationException($"Bottle inventory not found for type {item.Product.BottleTypeId}");
+
+                            if (bInv.FullBottles < unreturnedQty)
+                                throw new InvalidOperationException($"Not enough full bottles to cancel for '{item.Product.Name}'. Required: {unreturnedQty}, Available: {bInv.FullBottles}");
+
+                            var prevFull = bInv.FullBottles;
+                            var prevEmpty = bInv.EmptyBottles;
+                            bInv.EmptyBottles += unreturnedQty;
+                            bInv.FullBottles -= unreturnedQty;
+                            bInv.LastUpdatedAt = DateTime.UtcNow;
+
+                            await _bottleTxRepo.AddAsync(new BottleTransaction
+                            {
+                                BottleTypeId = item.Product.BottleTypeId.Value,
+                                TransactionType = BottleTransactionType.Adjustment,
+                                ReferenceType = "Purchase Cancelled",
+                                ReferenceId = purchase.Id,
+                                Quantity = -unreturnedQty,
+                                PreviousFullBottles = prevFull,
+                                NewFullBottles = bInv.FullBottles,
+                                PreviousEmptyBottles = prevEmpty,
+                                NewEmptyBottles = bInv.EmptyBottles,
+                                Notes = $"Cancelled Purchase {purchase.PurchaseNumber}",
+                                CreatedBy = createdBy,
+                                CreatedAt = DateTime.UtcNow
+                            });
+                        }
                     }
                 }
             }
