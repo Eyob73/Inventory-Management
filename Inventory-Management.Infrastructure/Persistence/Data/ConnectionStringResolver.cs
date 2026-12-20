@@ -28,6 +28,53 @@ public static class ConnectionStringResolver
         return raw;
     }
 
+    public const int DefaultMaxPoolSize = 15;
+    public const int DefaultConnectionIdleLifetimeSeconds = 60;
+
+    /// <summary>
+    /// Ensures Npgsql connection pool bounds are set when not explicitly specified by the caller,
+    /// reducing PostgreSQL connection-slot exhaustion during concurrent mobile sync bursts.
+    /// </summary>
+    public static string EnsurePoolBounds(string connectionString)
+    {
+        if (string.IsNullOrWhiteSpace(connectionString))
+        {
+            return connectionString;
+        }
+
+        var builder = new NpgsqlConnectionStringBuilder(connectionString);
+        if (!HasKeyword(connectionString, "MaxPoolSize", "Maximum Pool Size"))
+        {
+            builder.MaxPoolSize = DefaultMaxPoolSize;
+        }
+
+        if (!HasKeyword(connectionString, "ConnectionIdleLifetime", "Connection Idle Lifetime"))
+        {
+            builder.ConnectionIdleLifetime = DefaultConnectionIdleLifetimeSeconds;
+        }
+
+        return builder.ConnectionString;
+    }
+
+    private static bool HasKeyword(string connectionString, params string[] keywords)
+    {
+        var segments = connectionString.Split(';', StringSplitOptions.RemoveEmptyEntries);
+        foreach (var segment in segments)
+        {
+            var eq = segment.IndexOf('=');
+            if (eq <= 0) continue;
+            var key = segment[..eq].Trim();
+            foreach (var candidate in keywords)
+            {
+                if (key.Equals(candidate, StringComparison.OrdinalIgnoreCase))
+                {
+                    return true;
+                }
+            }
+        }
+        return false;
+    }
+
     private static string ConvertPostgresUriToConnectionString(string uriString)
     {
         if (!Uri.TryCreate(uriString, UriKind.Absolute, out var uri))
@@ -49,7 +96,9 @@ public static class ConnectionStringResolver
             SslMode = SslMode.Prefer,
             Timeout = 60,
             CommandTimeout = 60,
-            KeepAlive = 30
+            KeepAlive = 30,
+            MaxPoolSize = DefaultMaxPoolSize,
+            ConnectionIdleLifetime = DefaultConnectionIdleLifetimeSeconds
         };
 
         if (!string.IsNullOrEmpty(uri.UserInfo))
@@ -79,15 +128,19 @@ public static class ConnectionStringResolver
             var key = Uri.UnescapeDataString(kv[0]);
             var value = kv.Length > 1 ? Uri.UnescapeDataString(kv[1]) : string.Empty;
 
-            if (!key.Equals("sslmode", StringComparison.OrdinalIgnoreCase))
+            if (key.Equals("sslmode", StringComparison.OrdinalIgnoreCase))
             {
-                continue;
+                var normalized = value.Replace("-", string.Empty, StringComparison.Ordinal);
+                if (Enum.TryParse<SslMode>(normalized, ignoreCase: true, out var sslMode))
+                {
+                    builder.SslMode = sslMode;
+                }
             }
-
-            var normalized = value.Replace("-", string.Empty, StringComparison.Ordinal);
-            if (Enum.TryParse<SslMode>(normalized, ignoreCase: true, out var sslMode))
+            else if (key.Equals("maxpoolsize", StringComparison.OrdinalIgnoreCase) &&
+                     int.TryParse(value, out var maxPool) &&
+                     maxPool > 0)
             {
-                builder.SslMode = sslMode;
+                builder.MaxPoolSize = maxPool;
             }
         }
     }

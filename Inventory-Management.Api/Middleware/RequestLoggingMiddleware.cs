@@ -16,7 +16,7 @@ public class RequestLoggingMiddleware
     public async Task InvokeAsync(HttpContext context)
     {
         var correlationId = Guid.NewGuid().ToString("N")[..8];
-
+        context.Items["CorrelationId"] = correlationId;
         context.Response.Headers["X-Correlation-Id"] = correlationId;
 
         var stopwatch = Stopwatch.StartNew();
@@ -28,15 +28,59 @@ public class RequestLoggingMiddleware
             correlationId
         );
 
-        await _next(context);
+        try
+        {
+            await _next(context);
+            stopwatch.Stop();
 
-        stopwatch.Stop();
-
-        _logger.LogInformation(
-            "Request Finished | StatusCode: {StatusCode} | Elapsed: {ElapsedMs}ms | CorrelationId: {CorrelationId}",
-            context.Response.StatusCode,
-            stopwatch.ElapsedMilliseconds,
-            correlationId
-        );
+            var statusCode = context.Response.StatusCode;
+            if (statusCode >= StatusCodes.Status500InternalServerError)
+            {
+                _logger.LogError(
+                    "Request Finished with Server Error | {Method} {Path} | StatusCode: {StatusCode} | Elapsed: {ElapsedMs}ms | CorrelationId: {CorrelationId}",
+                    context.Request.Method,
+                    context.Request.Path,
+                    statusCode,
+                    stopwatch.ElapsedMilliseconds,
+                    correlationId
+                );
+            }
+            else if (statusCode >= StatusCodes.Status400BadRequest)
+            {
+                _logger.LogWarning(
+                    "Request Finished with Client Error | {Method} {Path} | StatusCode: {StatusCode} | Elapsed: {ElapsedMs}ms | CorrelationId: {CorrelationId}",
+                    context.Request.Method,
+                    context.Request.Path,
+                    statusCode,
+                    stopwatch.ElapsedMilliseconds,
+                    correlationId
+                );
+            }
+            else
+            {
+                _logger.LogInformation(
+                    "Request Finished | {Method} {Path} | StatusCode: {StatusCode} | Elapsed: {ElapsedMs}ms | CorrelationId: {CorrelationId}",
+                    context.Request.Method,
+                    context.Request.Path,
+                    statusCode,
+                    stopwatch.ElapsedMilliseconds,
+                    correlationId
+                );
+            }
+        }
+        catch (Exception ex)
+        {
+            stopwatch.Stop();
+            _logger.LogError(
+                ex,
+                "Request Failed | {Method} {Path} | Elapsed: {ElapsedMs}ms | ExceptionType: {ExceptionType} | CorrelationId: {CorrelationId}",
+                context.Request.Method,
+                context.Request.Path,
+                stopwatch.ElapsedMilliseconds,
+                ex.GetType().Name,
+                correlationId
+            );
+            throw;
+        }
     }
 }

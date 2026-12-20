@@ -36,17 +36,27 @@ builder.Services.AddProblemDetails(options =>
 {
     options.CustomizeProblemDetails = context =>
     {
+        if (context.HttpContext.Items.TryGetValue("CorrelationId", out var cid) && cid is string correlationId)
+        {
+            context.ProblemDetails.Extensions["correlationId"] = correlationId;
+        }
+        context.ProblemDetails.Extensions["traceId"] = context.HttpContext.TraceIdentifier;
+
         var exceptionFeature = context.HttpContext.Features.Get<Microsoft.AspNetCore.Diagnostics.IExceptionHandlerFeature>();
         if (exceptionFeature?.Error is Exception ex)
         {
-            context.ProblemDetails.Detail = ex.Message;
+            var env = context.HttpContext.RequestServices.GetService<IHostEnvironment>();
+            context.ProblemDetails.Detail = env?.IsDevelopment() == true
+                ? ex.Message
+                : "An unexpected server error occurred. Please retry or share the correlationId with support.";
         }
     };
 });
 
-var connectionString = ConnectionStringResolver.Resolve(
-    builder.Configuration.GetConnectionString("DefaultConnection"),
-    builder.Configuration["DATABASE_URL"] ?? Environment.GetEnvironmentVariable("DATABASE_URL"));
+var connectionString = ConnectionStringResolver.EnsurePoolBounds(
+    ConnectionStringResolver.Resolve(
+        builder.Configuration.GetConnectionString("DefaultConnection"),
+        builder.Configuration["DATABASE_URL"] ?? Environment.GetEnvironmentVariable("DATABASE_URL")));
 
 builder.Services.AddDbContext<AppDbContext>(options =>
 {

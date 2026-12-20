@@ -88,6 +88,7 @@ public class PurchaseService : IPurchaseService
                         .ThenInclude(l => l.VariantAttributeValue!)
                             .ThenInclude(val => val.VariantAttribute)
             .OrderByDescending(p => p.PurchaseDate)
+            .ThenByDescending(p => p.Id)
             .ToListAsync();
 
         return purchases.Select(MapToDto);
