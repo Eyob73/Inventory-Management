@@ -116,6 +116,7 @@ public class SaleRepository : GenericRepository<Sale>, ISaleRepository
 
         var items = await query
             .OrderByDescending(s => s.SaleDate)
+            .ThenByDescending(s => s.Id)
             .Skip((pageIndex - 1) * pageSize)
             .Take(pageSize)
             .ToListAsync();

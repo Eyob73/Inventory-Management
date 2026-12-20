@@ -45,15 +45,18 @@ public class GetPagedBottleTransactionsQueryHandler : IRequestHandler<GetPagedBo
             query = query.Where(x => (int)x.TransactionType == request.Request.Status.Value);
         }
 
+        var page = Math.Max(1, request.Request.Page);
+        var pageSize = Math.Clamp(request.Request.PageSize <= 0 ? 20 : request.Request.PageSize, 1, 200);
+
         var totalCount = await query.CountAsync(cancellationToken);
 
         query = request.Request.Descending
-            ? query.OrderByDescending(x => x.CreatedAt)
-            : query.OrderBy(x => x.CreatedAt);
+            ? query.OrderByDescending(x => x.CreatedAt).ThenByDescending(x => x.Id)
+            : query.OrderBy(x => x.CreatedAt).ThenBy(x => x.Id);
 
         var items = await query
-            .Skip((request.Request.Page - 1) * request.Request.PageSize)
-            .Take(request.Request.PageSize)
+            .Skip((page - 1) * pageSize)
+            .Take(pageSize)
             .Select(x => new BottleTransactionDto
             {
                 Id = x.Id,
@@ -81,8 +84,8 @@ public class GetPagedBottleTransactionsQueryHandler : IRequestHandler<GetPagedBo
         {
             Items = items,
             TotalCount = totalCount,
-            Page = request.Request.Page,
-            PageSize = request.Request.PageSize
+            Page = page,
+            PageSize = pageSize
         };
     }
 }

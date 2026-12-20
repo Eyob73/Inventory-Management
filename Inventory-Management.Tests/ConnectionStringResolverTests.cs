@@ -77,5 +77,40 @@ public class ConnectionStringResolverTests
 
         Assert.DoesNotContain("supersecret", ex.Message);
     }
+
+    [Fact]
+    public void EnsurePoolBounds_AppliesDefaults_WhenPoolKeywordsMissing()
+    {
+        var raw = "Host=localhost;Port=5432;Database=inv;Username=postgres;Password=secret";
+
+        var bounded = ConnectionStringResolver.EnsurePoolBounds(raw);
+        var builder = new NpgsqlConnectionStringBuilder(bounded);
+
+        Assert.Equal(ConnectionStringResolver.DefaultMaxPoolSize, builder.MaxPoolSize);
+        Assert.Equal(ConnectionStringResolver.DefaultConnectionIdleLifetimeSeconds, builder.ConnectionIdleLifetime);
+    }
+
+    [Fact]
+    public void EnsurePoolBounds_PreservesExplicitMaxPoolSize()
+    {
+        var raw = "Host=localhost;Port=5432;Database=inv;Username=postgres;Password=secret;Maximum Pool Size=40;Connection Idle Lifetime=120";
+
+        var bounded = ConnectionStringResolver.EnsurePoolBounds(raw);
+        var builder = new NpgsqlConnectionStringBuilder(bounded);
+
+        Assert.Equal(40, builder.MaxPoolSize);
+        Assert.Equal(120, builder.ConnectionIdleLifetime);
+    }
+
+    [Fact]
+    public void Resolve_ParsesMaxPoolSizeQueryParameter_FromDatabaseUrl()
+    {
+        var databaseUrl = "postgresql://user:pass@db.internal:5432/appdb?maxpoolsize=8";
+
+        var resolved = ConnectionStringResolver.Resolve(null, databaseUrl);
+        var builder = new NpgsqlConnectionStringBuilder(resolved);
+
+        Assert.Equal(8, builder.MaxPoolSize);
+    }
 }
 

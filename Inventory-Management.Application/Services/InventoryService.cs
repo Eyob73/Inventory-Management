@@ -358,6 +358,7 @@ public class InventoryService : IInventoryService
         var totalCount = await query.CountAsync();
         var items = await query
             .OrderByDescending(t => t.CreatedAt)
+            .ThenByDescending(t => t.Id)
             .Skip((page - 1) * pageSize)
             .Take(pageSize)
             .ToListAsync();
@@ -400,6 +401,7 @@ public class InventoryService : IInventoryService
             .Include(t => t.StockBatch)
             .Where(t => t.ProductId == productId)
             .OrderByDescending(t => t.CreatedAt)
+            .ThenByDescending(t => t.Id)
             .Take(10)
             .ToListAsync();
 
@@ -548,6 +550,7 @@ public class InventoryService : IInventoryService
         var items = await query
             .OrderBy(sb => sb.ReceivedAt)
             .ThenBy(sb => sb.CreatedAt)
+            .ThenBy(sb => sb.Id)
             .Skip((page - 1) * pageSize)
             .Take(pageSize)
             .ToListAsync();
@@ -597,6 +600,7 @@ public class InventoryService : IInventoryService
             batches = await query
                 .OrderBy(sb => sb.ReceivedAt)
                 .ThenBy(sb => sb.CreatedAt)
+                .ThenBy(sb => sb.Id)
                 .ToListAsync();
         }
 
