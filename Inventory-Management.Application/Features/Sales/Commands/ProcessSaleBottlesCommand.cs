@@ -28,46 +28,36 @@ public class ProcessSaleBottlesCommand : IRequest<bool>
 public class ProcessSaleBottlesCommandHandler : IRequestHandler<ProcessSaleBottlesCommand, bool>
 {
     private readonly IGenericRepository<Product> _prodRepo;
-    private readonly IGenericRepository<Inventory_Management.Domain.Entities.BottleInventory> _invRepo;
-    private readonly IGenericRepository<BottleTransaction> _txRepo;
     private readonly IGenericRepository<CustomerBottleBalance> _balRepo;
+    private readonly IBottleInventorySyncService _bottleSyncService;
     private readonly IUnitOfWork _unitOfWork;
     private readonly Inventory_Management.Application.Interfaces.Services.ICurrentTenant _currentTenant;
-    private readonly IGenericRepository<Tenant> _tenantRepo;
     private readonly INotificationService? _notificationService;
     private readonly IBackgroundTaskQueue? _taskQueue;
 
     public ProcessSaleBottlesCommandHandler(
         IGenericRepository<Product> prodRepo,
-        IGenericRepository<Inventory_Management.Domain.Entities.BottleInventory> invRepo,
-        IGenericRepository<BottleTransaction> txRepo,
         IGenericRepository<CustomerBottleBalance> balRepo,
+        IBottleInventorySyncService bottleSyncService,
         IUnitOfWork unitOfWork,
         Inventory_Management.Application.Interfaces.Services.ICurrentTenant currentTenant,
-        IGenericRepository<Tenant> tenantRepo,
         INotificationService? notificationService = null,
         IBackgroundTaskQueue? taskQueue = null)
     {
         _prodRepo = prodRepo;
-        _invRepo = invRepo;
-        _txRepo = txRepo;
         _balRepo = balRepo;
+        _bottleSyncService = bottleSyncService;
         _unitOfWork = unitOfWork;
         _currentTenant = currentTenant;
-        _tenantRepo = tenantRepo;
         _notificationService = notificationService;
         _taskQueue = taskQueue;
     }
 
     public async Task<bool> Handle(ProcessSaleBottlesCommand request, CancellationToken cancellationToken)
     {
-        if (_currentTenant.TenantId.HasValue)
+        if (!await _bottleSyncService.IsEnabledForTenantAsync(_currentTenant.TenantId, cancellationToken))
         {
-            var tenant = await _tenantRepo.GetByIdAsync(_currentTenant.TenantId.Value);
-            if (tenant != null && !tenant.EnableBottleManagement)
-            {
-                return true;
-            }
+            return true;
         }
 
         var productIds = request.Items.Select(x => x.ProductId).Distinct().ToList();
@@ -75,85 +65,60 @@ public class ProcessSaleBottlesCommandHandler : IRequestHandler<ProcessSaleBottl
 
         var exchangedCount = 0;
         var issuedCount = 0;
-        var lastUpdatedCustomerBalance = 0;
+        var remainingAdditional = Math.Max(0m, request.AdditionalBottleDeposit);
+        Guid? lastBottleTypeId = null;
 
-        foreach (var item in request.Items)
+        for (var i = 0; i < request.Items.Count; i++)
         {
+            var item = request.Items[i];
             var product = products.FirstOrDefault(x => x.Id == item.ProductId);
-            if (product == null || !product.BottleTypeId.HasValue) continue;
+            if (product == null || !product.IsReturnable || !product.BottleTypeId.HasValue) continue;
 
-            var bottleTypeId = product.BottleTypeId.Value;
-            var inventory = await _invRepo.Query().FirstOrDefaultAsync(x => x.BottleTypeId == bottleTypeId, cancellationToken);
-            if (inventory == null)
+            var additionalForItem = (!item.IsBottleExchange && remainingAdditional > 0) ? remainingAdditional : 0m;
+            if (additionalForItem > 0)
             {
-                inventory = new Inventory_Management.Domain.Entities.BottleInventory { BottleTypeId = bottleTypeId };
-                await _invRepo.AddAsync(inventory);
+                remainingAdditional = 0m;
             }
 
-            // Decrease full bottles for every sale of returnable drink
-            inventory.FullBottles -= item.Quantity;
+            var effectiveUnitDeposit = product.BottleDepositAmount > 0 ? product.BottleDepositAmount : item.BottleDepositAmount;
+
+            var res = await _bottleSyncService.ApplySaleItemOutAsync(
+                _currentTenant.TenantId,
+                product,
+                item.Quantity,
+                item.IsBottleExchange,
+                effectiveUnitDeposit,
+                additionalForItem,
+                request.CustomerId,
+                request.SaleId,
+                notes: $"Sale item ({product.Name})",
+                createdBy: request.User,
+                idempotencyKey: $"sale:{request.SaleId}:item:{i}",
+                cancellationToken: cancellationToken);
+
+            if (res == null || res.SkippedAsDuplicate) continue;
 
             if (item.IsBottleExchange)
             {
-                // Customer provided empty bottles in exchange
-                inventory.EmptyBottles += item.Quantity;
                 exchangedCount += item.Quantity;
-
-                await _txRepo.AddAsync(new BottleTransaction
-                {
-                    BottleTypeId = bottleTypeId,
-                    CustomerId = request.CustomerId,
-                    TransactionType = BottleTransactionType.Exchanged,
-                    Quantity = item.Quantity,
-                    ReferenceType = "Sale",
-                    ReferenceId = request.SaleId,
-                    CreatedBy = request.User,
-                    CreatedAt = DateTime.UtcNow
-                });
             }
             else
             {
-                // Customer took bottles and paid deposit
-                inventory.WithCustomers += item.Quantity;
                 issuedCount += item.Quantity;
-
-                var balance = await _balRepo.Query().FirstOrDefaultAsync(x => x.CustomerId == request.CustomerId && x.BottleTypeId == bottleTypeId, cancellationToken);
-                if (balance == null)
-                {
-                    balance = new CustomerBottleBalance { CustomerId = request.CustomerId, BottleTypeId = bottleTypeId };
-                    await _balRepo.AddAsync(balance);
-                }
-                balance.Balance += item.Quantity;
-
-                decimal itemTotalDeposit = (item.Quantity * item.BottleDepositAmount);
-                if (request.AdditionalBottleDeposit > 0)
-                {
-                    itemTotalDeposit += request.AdditionalBottleDeposit;
-                    request.AdditionalBottleDeposit = 0; // Only add to the first applicable item
-                }
-
-                balance.TotalDeposit += itemTotalDeposit;
-                balance.LastUpdatedAt = DateTime.UtcNow;
-                lastUpdatedCustomerBalance = balance.Balance;
-
-                await _txRepo.AddAsync(new BottleTransaction
-                {
-                    BottleTypeId = bottleTypeId,
-                    CustomerId = request.CustomerId,
-                    TransactionType = BottleTransactionType.Issued,
-                    Quantity = item.Quantity,
-                    DepositAmount = itemTotalDeposit, // Store total deposit amount including additional
-                    ReferenceType = "Sale",
-                    ReferenceId = request.SaleId,
-                    CreatedBy = request.User,
-                    CreatedAt = DateTime.UtcNow
-                });
+                lastBottleTypeId = product.BottleTypeId.Value;
             }
-
-            inventory.LastUpdatedAt = DateTime.UtcNow;
         }
 
         await _unitOfWork.SaveChangesAsync(cancellationToken);
+
+        var lastUpdatedCustomerBalance = 0;
+        if (lastBottleTypeId.HasValue)
+        {
+            var balance = await _balRepo.Query()
+                .AsNoTracking()
+                .FirstOrDefaultAsync(x => x.CustomerId == request.CustomerId && x.BottleTypeId == lastBottleTypeId.Value, cancellationToken);
+            lastUpdatedCustomerBalance = balance?.Balance ?? 0;
+        }
 
         if (issuedCount > 0 || exchangedCount > 0)
         {

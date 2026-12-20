@@ -42,8 +42,22 @@ public class CustomerBottlesController : ControllerBase
     [HttpPost("return")]
     public async Task<ActionResult> ReturnBottle([FromBody] Inventory_Management.Application.Features.CustomerBottles.Commands.ReturnBottleCommand command)
     {
-        command.User = User.Identity?.Name ?? "System";
-        await _mediator.Send(command);
-        return Ok();
+        try
+        {
+            command.User = User.Identity?.Name ?? "System";
+            if (string.IsNullOrWhiteSpace(command.IdempotencyKey))
+                command.IdempotencyKey = Request.Headers["Idempotency-Key"].FirstOrDefault();
+
+            await _mediator.Send(command);
+            return Ok();
+        }
+        catch (ArgumentException ex)
+        {
+            return BadRequest(new { detail = ex.Message });
+        }
+        catch (InvalidOperationException ex)
+        {
+            return BadRequest(new { detail = ex.Message });
+        }
     }
 }

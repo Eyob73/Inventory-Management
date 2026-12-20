@@ -215,7 +215,8 @@ public static class StockBatchHelper
             .Where(a => a.SaleItemId == saleItem.Id
                 && a.AllocationType == StockBatchAllocationType.Sale
                 && a.ReversedQuantity < a.Quantity)
-            .OrderByDescending(a => a.CreatedAt)
+            .OrderByDescending(a => a.StockBatch != null ? a.StockBatch.ReceivedAt : a.CreatedAt)
+            .ThenByDescending(a => a.CreatedAt)
             .ThenByDescending(a => a.Id)
             .ToListAsync();
 

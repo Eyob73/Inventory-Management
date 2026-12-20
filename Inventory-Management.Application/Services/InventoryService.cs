@@ -23,6 +23,8 @@ public class InventoryService : IInventoryService
     private readonly IGenericRepository<StockBatch>? _stockBatchRepository;
     private readonly IGenericRepository<StockBatchAllocation>? _stockBatchAllocationRepository;
     private readonly IGenericRepository<PurchaseItem>? _purchaseItemRepository;
+    private readonly IBottleInventorySyncService? _bottleSyncService;
+    private readonly IGenericRepository<BottleInventory>? _bottleInventoryRepository;
 
     public InventoryService(
         IGenericRepository<Product> productRepository,
@@ -35,7 +37,9 @@ public class InventoryService : IInventoryService
         IGenericRepository<ProductVariant>? variantRepository = null,
         IGenericRepository<StockBatch>? stockBatchRepository = null,
         IGenericRepository<StockBatchAllocation>? stockBatchAllocationRepository = null,
-        IGenericRepository<PurchaseItem>? purchaseItemRepository = null)
+        IGenericRepository<PurchaseItem>? purchaseItemRepository = null,
+        IBottleInventorySyncService? bottleSyncService = null,
+        IGenericRepository<BottleInventory>? bottleInventoryRepository = null)
     {
         _productRepository = productRepository;
         _transactionRepository = transactionRepository;
@@ -48,6 +52,8 @@ public class InventoryService : IInventoryService
         _stockBatchRepository = stockBatchRepository;
         _stockBatchAllocationRepository = stockBatchAllocationRepository;
         _purchaseItemRepository = purchaseItemRepository;
+        _bottleSyncService = bottleSyncService;
+        _bottleInventoryRepository = bottleInventoryRepository;
     }
 
     public Task IncreaseStockAsync(
@@ -221,7 +227,7 @@ public class InventoryService : IInventoryService
                     resolvedBatchId = batch.Id;
                 }
 
-                await ApplyAsync(
+                var txId = await ApplyAsync(
                     productId,
                     productVariantId,
                     delta,
@@ -234,6 +240,18 @@ public class InventoryService : IInventoryService
                     resolvedTotalCost,
                     resolvedBatchId,
                     normalizedKey);
+
+                if (_bottleSyncService != null)
+                {
+                    await _bottleSyncService.ApplyInventoryStockDeltaAsync(
+                        product,
+                        delta,
+                        referenceType: "StockAdjustment",
+                        referenceId: txId != Guid.Empty ? txId : null,
+                        notes: notes ?? $"Manual stock adjustment (+{delta}) for {product.Name}",
+                        createdBy: createdBy,
+                        idempotencyKey: normalizedKey != null ? $"stock:{normalizedKey}" : null);
+                }
             }
             else
             {
@@ -248,6 +266,18 @@ public class InventoryService : IInventoryService
                     notes,
                     createdBy,
                     idempotencyKey: normalizedKey);
+
+                if (_bottleSyncService != null)
+                {
+                    await _bottleSyncService.ApplyInventoryStockDeltaAsync(
+                        product,
+                        delta,
+                        referenceType: "StockAdjustment",
+                        referenceId: txId != Guid.Empty ? txId : null,
+                        notes: notes ?? $"Manual stock adjustment ({delta}) for {product.Name}",
+                        createdBy: createdBy,
+                        idempotencyKey: normalizedKey != null ? $"stock:{normalizedKey}" : null);
+                }
 
                 if (_stockBatchRepository != null && _stockBatchAllocationRepository != null)
                 {
@@ -439,6 +469,15 @@ public class InventoryService : IInventoryService
             (productAvgCost, productInvValue) = InventoryValuationHelper.ResolveRowValuation(product.QuantityInStock, fallback, bt);
         }
 
+        BottleInventory? bottleInv = null;
+        if (product.IsReturnable && product.BottleTypeId.HasValue && _bottleInventoryRepository != null)
+        {
+            bottleInv = await _bottleInventoryRepository.Query()
+                .AsNoTracking()
+                .Include(bi => bi.BottleType)
+                .FirstOrDefaultAsync(bi => bi.BottleTypeId == product.BottleTypeId.Value);
+        }
+
         return new ProductStockDto
         {
             ProductId = product.Id,
@@ -450,6 +489,11 @@ public class InventoryService : IInventoryService
             DefaultCost = product.Cost,
             AverageUnitCost = productAvgCost,
             InventoryValue = productInvValue,
+            IsReturnable = product.IsReturnable,
+            BottleTypeId = product.BottleTypeId,
+            BottleTypeName = bottleInv?.BottleType?.Name,
+            FullBottles = bottleInv?.FullBottles,
+            EmptyBottles = bottleInv?.EmptyBottles,
             Variants = variantItems,
             OpenBatches = openBatchEntities.Select(MapBatch).ToList(),
             RecentTransactions = recent.Select(MapTransaction).ToList()

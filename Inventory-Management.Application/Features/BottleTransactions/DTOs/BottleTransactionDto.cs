@@ -10,6 +10,10 @@ public class BottleTransactionDto
     public string? CustomerName { get; set; }
     public string TransactionType { get; set; } = string.Empty;
     public int Quantity { get; set; }
+    public int? PreviousFullBottles { get; set; }
+    public int? NewFullBottles { get; set; }
+    public int? PreviousEmptyBottles { get; set; }
+    public int? NewEmptyBottles { get; set; }
     public decimal DepositAmount { get; set; }
     public string? ReferenceType { get; set; }
     public Guid? ReferenceId { get; set; }

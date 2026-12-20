@@ -27,6 +27,7 @@ public class SaleService : ISaleService
     private readonly IGenericRepository<StockBatch>? _stockBatchRepository;
     private readonly IGenericRepository<StockBatchAllocation>? _stockBatchAllocationRepository;
     private readonly IGenericRepository<InventoryTransaction>? _transactionRepository;
+    private readonly IBottleInventorySyncService? _bottleSyncService;
 
     public SaleService(
         ISaleRepository saleRepository,
@@ -42,7 +43,8 @@ public class SaleService : ISaleService
         IGenericRepository<ProductVariant>? variantRepository = null,
         IGenericRepository<StockBatch>? stockBatchRepository = null,
         IGenericRepository<StockBatchAllocation>? stockBatchAllocationRepository = null,
-        IGenericRepository<InventoryTransaction>? transactionRepository = null)
+        IGenericRepository<InventoryTransaction>? transactionRepository = null,
+        IBottleInventorySyncService? bottleSyncService = null)
     {
         _saleRepository = saleRepository;
         _productRepository = productRepository;
@@ -58,6 +60,7 @@ public class SaleService : ISaleService
         _stockBatchRepository = stockBatchRepository;
         _stockBatchAllocationRepository = stockBatchAllocationRepository;
         _transactionRepository = transactionRepository;
+        _bottleSyncService = bottleSyncService;
     }
 
     public Task<SaleDto> CreateSaleAsync(CreateSaleDto dto, string? userId, string? cashierName)
@@ -174,7 +177,13 @@ public class SaleService : ISaleService
                     customerName = customer.Name;
             }
 
+            if (dto.AdditionalBottleDeposit < 0)
+                throw new InvalidOperationException("Additional bottle deposit cannot be negative.");
+
             var tenantId = _currentTenant?.TenantId;
+            var bottleEnabled = _bottleSyncService == null
+                || await _bottleSyncService.IsEnabledForTenantAsync(tenantId);
+
             var sale = new Sale
             {
                 Id = Guid.NewGuid(),
@@ -288,18 +297,22 @@ public class SaleService : ISaleService
                     UnitCost = snapshotUnitCost,
                     TotalCost = snapshotTotalCost,
                     ReturnedTotalCost = 0m,
-                    IsBottleExchange = itemDto.IsBottleExchange,
-                    BottleDepositAmount = itemDto.BottleDepositAmount
+                    IsBottleExchange = bottleEnabled && itemDto.IsBottleExchange,
+                    BottleDepositAmount = bottleEnabled
+                        ? (product.IsReturnable && product.BottleDepositAmount > 0 ? product.BottleDepositAmount : Math.Max(0m, itemDto.BottleDepositAmount))
+                        : 0m
                 });
             }
 
             sale.Subtotal = subtotal;
             sale.DiscountAmount = Math.Max(0m, dto.DiscountAmount);
             sale.TaxAmount = Math.Max(0m, dto.TaxAmount);
-            sale.AdditionalBottleDeposit = Math.Max(0m, dto.AdditionalBottleDeposit);
-            sale.TotalBottleDeposit = sale.SaleItems
-                .Where(si => !si.IsBottleExchange)
-                .Sum(si => si.BottleDepositAmount * si.Quantity);
+            sale.AdditionalBottleDeposit = bottleEnabled ? Math.Max(0m, dto.AdditionalBottleDeposit) : 0m;
+            sale.TotalBottleDeposit = bottleEnabled
+                ? sale.SaleItems
+                    .Where(si => !si.IsBottleExchange)
+                    .Sum(si => si.BottleDepositAmount * si.Quantity)
+                : 0m;
             sale.TotalAmount = Math.Max(0m, subtotal - sale.DiscountAmount + sale.TaxAmount);
             sale.AmountReceived = dto.AmountReceived;
 
@@ -565,6 +578,25 @@ public class SaleService : ISaleService
 
                 item.ReturnedQuantity = newReturnedQty;
                 item.ReturnedTotalCost = Math.Round(item.ReturnedTotalCost + restoredCost, 2);
+
+                if (_bottleSyncService != null && item.Product != null && item.Product.IsReturnable && item.Product.BottleTypeId.HasValue)
+                {
+                    var refundDeposit = item.IsBottleExchange
+                        ? 0m
+                        : Math.Round(req.Quantity * item.BottleDepositAmount, 2);
+                    await _bottleSyncService.ReverseSaleItemReturnAsync(
+                        _currentTenant?.TenantId ?? sale.TenantId,
+                        item.Product,
+                        req.Quantity,
+                        item.IsBottleExchange,
+                        refundDeposit,
+                        sale.CustomerId,
+                        sale.Id,
+                        notes,
+                        currentUserId,
+                        idempotencyKey: $"sale:{sale.Id}:item:{item.Id}:ret:{newReturnedQty}");
+                }
+
                 sale.ReturnedAmount = Math.Round(Math.Min(sale.TotalAmount, sale.ReturnedAmount + lineReturnedRev), 2);
                 returnedRevenueTotal += lineReturnedRev;
             }
@@ -609,7 +641,7 @@ public class SaleService : ISaleService
         Sale? cancelledSale = null;
         await _unitOfWork.ExecuteInTransactionAsync(async () =>
         {
-            var sale = (_stockBatchRepository != null
+            var sale = ((_stockBatchRepository != null || _bottleSyncService != null)
                 ? await _saleRepository.Query()
                     .Include(s => s.SaleItems)
                         .ThenInclude(si => si.Product)
@@ -679,9 +711,27 @@ public class SaleService : ISaleService
 
                 item.ReturnedQuantity = item.Quantity;
                 item.ReturnedTotalCost = item.TotalCost ?? Math.Round(item.ReturnedTotalCost + restoredCost, 2);
+
+                if (_bottleSyncService != null && item.Product != null && item.Product.IsReturnable && item.Product.BottleTypeId.HasValue)
+                {
+                    var refundDeposit = item.IsBottleExchange
+                        ? 0m
+                        : Math.Round(unreturnedQty * item.BottleDepositAmount, 2);
+                    await _bottleSyncService.ReverseSaleItemReturnAsync(
+                        _currentTenant?.TenantId ?? sale.TenantId,
+                        item.Product,
+                        unreturnedQty,
+                        item.IsBottleExchange,
+                        refundDeposit,
+                        sale.CustomerId,
+                        sale.Id,
+                        notes,
+                        currentUserId,
+                        idempotencyKey: $"sale:{sale.Id}:item:{item.Id}:cancel");
+                }
             }
 
-            var trackedSale = _stockBatchRepository != null ? sale : (await _saleRepository.GetByIdAsync(id) ?? sale);
+            var trackedSale = (_stockBatchRepository != null || _bottleSyncService != null) ? sale : (await _saleRepository.GetByIdAsync(id) ?? sale);
             trackedSale.Status = "Cancelled";
             trackedSale.ReturnedAmount = trackedSale.TotalAmount;
             await _saleRepository.UpdateAsync(trackedSale);

@@ -24,5 +24,13 @@ public class BottleTransactionConfiguration : IEntityTypeConfiguration<BottleTra
         builder.Property(x => x.Notes).HasMaxLength(500);
         builder.Property(x => x.ReferenceType).HasMaxLength(100);
         builder.Property(x => x.CreatedBy).HasMaxLength(100);
+        builder.Property(x => x.IdempotencyKey).HasMaxLength(128);
+
+        builder.HasIndex(x => x.TenantId);
+        builder.HasIndex(x => x.CreatedAt);
+        builder.HasIndex(x => x.ReferenceId);
+        builder.HasIndex(x => new { x.TenantId, x.IdempotencyKey })
+            .IsUnique()
+            .HasFilter("\"TenantId\" IS NOT NULL AND \"IdempotencyKey\" IS NOT NULL");
     }
 }

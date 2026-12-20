@@ -20,14 +20,11 @@ public class GetPagedBottleInventoryQuery : IRequest<PagedResponse<BottleInvento
 public class GetPagedBottleInventoryQueryHandler : IRequestHandler<GetPagedBottleInventoryQuery, PagedResponse<BottleInventoryDto>>
 {
     private readonly IGenericRepository<Inventory_Management.Domain.Entities.BottleInventory> _repository;
-    private readonly IGenericRepository<Product> _prodRepo;
 
     public GetPagedBottleInventoryQueryHandler(
-        IGenericRepository<Inventory_Management.Domain.Entities.BottleInventory> repository,
-        IGenericRepository<Product> prodRepo)
+        IGenericRepository<Inventory_Management.Domain.Entities.BottleInventory> repository)
     {
         _repository = repository;
-        _prodRepo = prodRepo;
     }
 
     public async Task<PagedResponse<BottleInventoryDto>> Handle(GetPagedBottleInventoryQuery request, CancellationToken cancellationToken)
@@ -51,18 +48,13 @@ public class GetPagedBottleInventoryQueryHandler : IRequestHandler<GetPagedBottl
             .Take(request.Request.PageSize)
             .ToListAsync(cancellationToken);
 
-        var products = await _prodRepo.Query()
-            .Where(p => p.IsReturnable && p.BottleTypeId != null)
-            .AsNoTracking()
-            .ToListAsync(cancellationToken);
-
         var items = inventoryPage.Select(x => new BottleInventoryDto
         {
             Id = x.Id,
             TenantId = x.TenantId,
             BottleTypeId = x.BottleTypeId,
             BottleTypeName = x.BottleType!.Name,
-            FullBottles = products.Where(p => p.BottleTypeId == x.BottleTypeId).Sum(p => p.QuantityInStock),
+            FullBottles = x.FullBottles,
             EmptyBottles = x.EmptyBottles,
             DamagedBottles = x.DamagedBottles,
             LostBottles = x.LostBottles,

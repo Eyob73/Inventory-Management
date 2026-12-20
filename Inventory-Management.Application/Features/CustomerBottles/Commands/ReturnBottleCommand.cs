@@ -15,30 +15,28 @@ public class ReturnBottleCommand : IRequest<bool>
     public int Quantity { get; set; }
     public decimal RefundAmount { get; set; }
     public string User { get; set; } = string.Empty;
+    public string? IdempotencyKey { get; set; }
 }
 
 public class ReturnBottleCommandHandler : IRequestHandler<ReturnBottleCommand, bool>
 {
+    private readonly IBottleInventorySyncService _bottleSyncService;
     private readonly IGenericRepository<CustomerBottleBalance> _balRepo;
-    private readonly IGenericRepository<Inventory_Management.Domain.Entities.BottleInventory> _invRepo;
-    private readonly IGenericRepository<BottleTransaction> _txRepo;
     private readonly IUnitOfWork _unitOfWork;
     private readonly INotificationService? _notificationService;
     private readonly IBackgroundTaskQueue? _taskQueue;
     private readonly ICurrentTenant? _currentTenant;
 
     public ReturnBottleCommandHandler(
+        IBottleInventorySyncService bottleSyncService,
         IGenericRepository<CustomerBottleBalance> balRepo,
-        IGenericRepository<Inventory_Management.Domain.Entities.BottleInventory> invRepo,
-        IGenericRepository<BottleTransaction> txRepo,
         IUnitOfWork unitOfWork,
         INotificationService? notificationService = null,
         IBackgroundTaskQueue? taskQueue = null,
         ICurrentTenant? currentTenant = null)
     {
+        _bottleSyncService = bottleSyncService;
         _balRepo = balRepo;
-        _invRepo = invRepo;
-        _txRepo = txRepo;
         _unitOfWork = unitOfWork;
         _notificationService = notificationService;
         _taskQueue = taskQueue;
@@ -47,40 +45,35 @@ public class ReturnBottleCommandHandler : IRequestHandler<ReturnBottleCommand, b
 
     public async Task<bool> Handle(ReturnBottleCommand request, CancellationToken cancellationToken)
     {
-        var balance = await _balRepo.Query()
-            .FirstOrDefaultAsync(x => x.CustomerId == request.CustomerId && x.BottleTypeId == request.BottleTypeId, cancellationToken);
-            
-        if (balance == null || balance.Balance < request.Quantity)
+        BottleSyncResult? result = null;
+        int remainingBalance = 0;
+
+        await _unitOfWork.ExecuteInTransactionAsync(async () =>
         {
-            throw new InvalidOperationException("Customer does not have enough bottles to return.");
-        }
+            result = await _bottleSyncService.ApplyCustomerBottleReturnAsync(
+                _currentTenant?.TenantId,
+                request.CustomerId,
+                request.BottleTypeId,
+                request.Quantity,
+                request.RefundAmount,
+                request.User,
+                request.IdempotencyKey,
+                cancellationToken);
 
-        balance.Balance -= request.Quantity;
-        balance.TotalDeposit -= request.RefundAmount;
-        balance.LastUpdatedAt = DateTime.UtcNow;
+            if (!result.SkippedAsDuplicate)
+            {
+                await _unitOfWork.SaveChangesAsync(cancellationToken);
+                var balance = await _balRepo.Query()
+                    .AsNoTracking()
+                    .FirstOrDefaultAsync(x => x.CustomerId == request.CustomerId && x.BottleTypeId == request.BottleTypeId, cancellationToken);
+                remainingBalance = balance?.Balance ?? 0;
+            }
+        }, cancellationToken);
 
-        var inventory = await _invRepo.Query().FirstOrDefaultAsync(x => x.BottleTypeId == request.BottleTypeId, cancellationToken);
-        if (inventory != null)
-        {
-            inventory.WithCustomers -= request.Quantity;
-            inventory.EmptyBottles += request.Quantity;
-            inventory.LastUpdatedAt = DateTime.UtcNow;
-        }
+        if (result == null || result.SkippedAsDuplicate)
+            return true;
 
-        await _txRepo.AddAsync(new BottleTransaction
-        {
-            BottleTypeId = request.BottleTypeId,
-            CustomerId = request.CustomerId,
-            TransactionType = BottleTransactionType.Returned,
-            Quantity = request.Quantity,
-            DepositAmount = request.RefundAmount * -1, // Negative because refunding
-            CreatedBy = request.User,
-            CreatedAt = DateTime.UtcNow
-        });
-
-        await _unitOfWork.SaveChangesAsync(cancellationToken);
-
-        var tenantId = _currentTenant?.TenantId ?? balance.TenantId;
+        var tenantId = _currentTenant?.TenantId ?? result.Transaction?.TenantId;
         await NotificationDispatchHelper.TryQueueRolesNotificationAsync(
             _taskQueue,
             _notificationService,
@@ -89,7 +82,7 @@ public class ReturnBottleCommandHandler : IRequestHandler<ReturnBottleCommand, b
             new NotificationDto
             {
                 Title = "Bottle Return Processed",
-                Message = $"Returned {request.Quantity} bottle(s) (refund {request.RefundAmount:N2} ETB). Remaining customer balance: {balance.Balance}.",
+                Message = $"Returned {request.Quantity} bottle(s) (refund {request.RefundAmount:N2} ETB). Remaining customer balance: {remainingBalance}.",
                 Type = "success",
                 Icon = "liquor",
                 RelatedEntityId = request.CustomerId,

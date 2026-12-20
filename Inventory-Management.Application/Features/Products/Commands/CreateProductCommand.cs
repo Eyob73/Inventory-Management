@@ -23,6 +23,7 @@ public class CreateProductCommandHandler : IRequestHandler<CreateProductCommand,
     private readonly IGenericRepository<ProductVariant>? _variantRepository;
     private readonly IGenericRepository<InventoryTransaction>? _transactionRepository;
     private readonly IGenericRepository<StockBatch>? _stockBatchRepository;
+    private readonly IBottleInventorySyncService? _bottleSyncService;
     private readonly IProductVariantService? _productVariantService;
     private readonly IUnitOfWork _unitOfWork;
     private readonly IFileStorageService _fileStorageService;
@@ -43,7 +44,8 @@ public class CreateProductCommandHandler : IRequestHandler<CreateProductCommand,
         IProductVariantService? productVariantService = null,
         IGenericRepository<ProductVariant>? variantRepository = null,
         IGenericRepository<InventoryTransaction>? transactionRepository = null,
-        IGenericRepository<StockBatch>? stockBatchRepository = null)
+        IGenericRepository<StockBatch>? stockBatchRepository = null,
+        IBottleInventorySyncService? bottleSyncService = null)
     {
         _productRepository = productRepository;
         _bottleTypeRepository = bottleTypeRepository;
@@ -58,6 +60,7 @@ public class CreateProductCommandHandler : IRequestHandler<CreateProductCommand,
         _variantRepository = variantRepository;
         _transactionRepository = transactionRepository;
         _stockBatchRepository = stockBatchRepository;
+        _bottleSyncService = bottleSyncService;
     }
 
     public async Task<ProductDto> Handle(CreateProductCommand command, CancellationToken cancellationToken)
@@ -116,8 +119,11 @@ public class CreateProductCommandHandler : IRequestHandler<CreateProductCommand,
         }
 
         decimal depositAmount = 0;
-        if (dto.IsReturnable && dto.BottleTypeId.HasValue)
+        if (dto.IsReturnable)
         {
+            if (!dto.BottleTypeId.HasValue)
+                throw new ArgumentException("Bottle type is required for returnable products.");
+
             var bt = await _bottleTypeRepository.GetByIdAsync(dto.BottleTypeId.Value)
                 ?? throw new ArgumentException($"Bottle type with ID '{dto.BottleTypeId}' was not found.");
             depositAmount = bt.DepositAmount;
@@ -215,6 +221,20 @@ public class CreateProductCommandHandler : IRequestHandler<CreateProductCommand,
                         CreatedAt = now,
                         CreatedBy = "System"
                     });
+                }
+
+                if (_bottleSyncService != null)
+                {
+                    await _bottleSyncService.ApplyInventoryStockDeltaAsync(
+                        product,
+                        openingStock,
+                        referenceType: "OpeningStock",
+                        referenceId: product.Id,
+                        notes: $"Opening stock for {product.Name} ({product.SKU})",
+                        createdBy: "System",
+                        idempotencyKey: $"opening:product:{product.Id}",
+                        transactionTypeOverride: BottleTransactionType.Received,
+                        cancellationToken: cancellationToken);
                 }
             }
 

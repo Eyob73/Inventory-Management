@@ -23,27 +23,25 @@ public class AdjustBottleInventoryCommand : IRequest<bool>
     public int Quantity { get; set; }
     public string Reason { get; set; } = string.Empty;
     public string User { get; set; } = string.Empty;
+    public string? IdempotencyKey { get; set; }
 }
 
 public class AdjustBottleInventoryCommandHandler : IRequestHandler<AdjustBottleInventoryCommand, bool>
 {
-    private readonly IGenericRepository<Inventory_Management.Domain.Entities.BottleInventory> _invRepo;
-    private readonly IGenericRepository<BottleTransaction> _txRepo;
+    private readonly IBottleInventorySyncService _bottleSyncService;
     private readonly IUnitOfWork _unitOfWork;
     private readonly INotificationService? _notificationService;
     private readonly IBackgroundTaskQueue? _taskQueue;
     private readonly ICurrentTenant? _currentTenant;
 
     public AdjustBottleInventoryCommandHandler(
-        IGenericRepository<Inventory_Management.Domain.Entities.BottleInventory> invRepo,
-        IGenericRepository<BottleTransaction> txRepo,
+        IBottleInventorySyncService bottleSyncService,
         IUnitOfWork unitOfWork,
         INotificationService? notificationService = null,
         IBackgroundTaskQueue? taskQueue = null,
         ICurrentTenant? currentTenant = null)
     {
-        _invRepo = invRepo;
-        _txRepo = txRepo;
+        _bottleSyncService = bottleSyncService;
         _unitOfWork = unitOfWork;
         _notificationService = notificationService;
         _taskQueue = taskQueue;
@@ -52,51 +50,34 @@ public class AdjustBottleInventoryCommandHandler : IRequestHandler<AdjustBottleI
 
     public async Task<bool> Handle(AdjustBottleInventoryCommand request, CancellationToken cancellationToken)
     {
-        var inventory = await _invRepo.Query().FirstOrDefaultAsync(x => x.BottleTypeId == request.BottleTypeId, cancellationToken);
-        if (inventory == null) return false;
+        BottleSyncResult? result = null;
 
-        var transactionType = BottleTransactionType.Adjustment;
-        if (request.AdjustmentType == BottleAdjustmentType.Damaged)
+        await _unitOfWork.ExecuteInTransactionAsync(async () =>
         {
-            inventory.EmptyBottles -= request.Quantity;
-            inventory.DamagedBottles += request.Quantity;
-            transactionType = BottleTransactionType.Damaged;
-        }
-        else if (request.AdjustmentType == BottleAdjustmentType.Lost)
-        {
-            inventory.EmptyBottles -= request.Quantity;
-            inventory.LostBottles += request.Quantity;
-            transactionType = BottleTransactionType.Lost;
-        }
-        else if (request.AdjustmentType == BottleAdjustmentType.Found)
-        {
-            inventory.EmptyBottles += request.Quantity;
-        }
-        else if (request.AdjustmentType == BottleAdjustmentType.Correction)
-        {
-            inventory.EmptyBottles += request.Quantity; // Can be negative
-        }
+            result = await _bottleSyncService.ApplyEmptyBottleAdjustmentAsync(
+                _currentTenant?.TenantId,
+                request.BottleTypeId,
+                request.AdjustmentType.ToString(),
+                request.Quantity,
+                request.Reason,
+                request.User,
+                request.IdempotencyKey,
+                cancellationToken);
 
-        inventory.LastUpdatedAt = DateTime.UtcNow;
+            if (result != null && !result.SkippedAsDuplicate)
+            {
+                await _unitOfWork.SaveChangesAsync(cancellationToken);
+            }
+        }, cancellationToken);
 
-        var transaction = new BottleTransaction
-        {
-            BottleTypeId = request.BottleTypeId,
-            TransactionType = transactionType,
-            Quantity = request.Quantity,
-            Notes = $"[{request.AdjustmentType}] {request.Reason}",
-            CreatedBy = request.User,
-            CreatedAt = DateTime.UtcNow
-        };
-
-        await _txRepo.AddAsync(transaction);
-        await _unitOfWork.SaveChangesAsync(cancellationToken);
+        if (result == null) return false;
+        if (result.SkippedAsDuplicate) return true;
 
         var isLoss = request.AdjustmentType is BottleAdjustmentType.Damaged or BottleAdjustmentType.Lost;
         await NotificationDispatchHelper.TryQueueRolesNotificationAsync(
             _taskQueue,
             _notificationService,
-            _currentTenant?.TenantId ?? inventory.TenantId,
+            _currentTenant?.TenantId ?? result.Transaction?.TenantId,
             new[] { "Admin", "Manager" },
             new NotificationDto
             {
@@ -104,7 +85,7 @@ public class AdjustBottleInventoryCommandHandler : IRequestHandler<AdjustBottleI
                 Message = $"Bottle inventory adjusted ({request.AdjustmentType}): {request.Quantity} unit(s). {request.Reason}".Trim(),
                 Type = isLoss ? "warning" : "info",
                 Icon = "liquor",
-                RelatedEntityId = transaction.Id,
+                RelatedEntityId = result.Transaction?.Id ?? request.BottleTypeId,
                 RelatedEntityType = "BottleTransaction",
                 Link = "/bottles/transactions"
             },

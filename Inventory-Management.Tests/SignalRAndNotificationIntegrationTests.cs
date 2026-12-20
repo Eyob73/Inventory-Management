@@ -32,6 +32,12 @@ namespace Inventory_Management.Tests;
 
 public class SignalRAndNotificationIntegrationTests
 {
+    private sealed class PassthroughUnitOfWork(AppDbContext db) : IUnitOfWork
+    {
+        public Task<int> SaveChangesAsync(CancellationToken cancellationToken = default) => db.SaveChangesAsync(cancellationToken);
+        public async Task ExecuteInTransactionAsync(Func<Task> operation, CancellationToken cancellationToken = default) => await operation();
+    }
+
     private static AppDbContext CreateDbContext(string dbName, Guid? tenantId)
     {
         var currentTenant = new CurrentTenant();
@@ -468,11 +474,25 @@ public class SignalRAndNotificationIntegrationTests
         });
         await db.SaveChangesAsync();
 
-        var returnHandler = new ReturnBottleCommandHandler(
-            new GenericRepository<CustomerBottleBalance>(db),
+        db.Tenants.Add(new Tenant
+        {
+            Id = tenantId,
+            Name = "Test Tenant",
+            EnableBottleManagement = true
+        });
+        await db.SaveChangesAsync();
+
+        var bottleSync = new BottleInventorySyncService(
             new GenericRepository<Inventory_Management.Domain.Entities.BottleInventory>(db),
             new GenericRepository<BottleTransaction>(db),
-            new UnitOfWork(db),
+            new GenericRepository<CustomerBottleBalance>(db),
+            new GenericRepository<Tenant>(db),
+            currentTenant);
+
+        var returnHandler = new ReturnBottleCommandHandler(
+            bottleSync,
+            new GenericRepository<CustomerBottleBalance>(db),
+            new PassthroughUnitOfWork(db),
             nsMock.Object,
             null,
             currentTenant);

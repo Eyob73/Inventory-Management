@@ -128,6 +128,11 @@ public class ProductStockDto
     public decimal DefaultCost { get; set; }
     public decimal AverageUnitCost { get; set; }
     public decimal InventoryValue { get; set; }
+    public bool IsReturnable { get; set; }
+    public Guid? BottleTypeId { get; set; }
+    public string? BottleTypeName { get; set; }
+    public int? FullBottles { get; set; }
+    public int? EmptyBottles { get; set; }
     public IReadOnlyList<VariantStockItemDto> Variants { get; set; } = [];
     public IReadOnlyList<StockBatchDto> OpenBatches { get; set; } = [];
     public IReadOnlyList<InventoryTransactionDto> RecentTransactions { get; set; } = [];
