@@ -31,6 +31,15 @@ public class PurchaseConfiguration : IEntityTypeConfiguration<Purchase>
         builder.Property(p => p.CreatedBy)
             .HasMaxLength(450);
 
+        builder.Property(p => p.IdempotencyKey)
+            .HasMaxLength(128);
+
+        builder.HasIndex(p => new { p.TenantId, p.IdempotencyKey })
+            .IsUnique()
+            .HasFilter("\"TenantId\" IS NOT NULL AND \"IdempotencyKey\" IS NOT NULL");
+
+        builder.HasIndex(p => p.TenantId);
+
         builder.Property(p => p.TotalAmount)
             .HasColumnType("numeric(18,2)");
 

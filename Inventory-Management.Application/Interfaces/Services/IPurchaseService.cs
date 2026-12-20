@@ -10,6 +10,7 @@ public interface IPurchaseService
     Task<PurchaseDto> AddAsync(CreatePurchaseDto dto, string? createdBy);
     Task<PurchaseDto> UpdateAsync(UpdatePurchaseDto dto);
     Task<PurchaseDto> CompleteAsync(Guid id, string? createdBy);
+    Task<PurchaseDto> ReturnItemsAsync(Guid id, PurchaseReturnRequestDto dto, string? createdBy);
     Task CancelAsync(Guid id, string? createdBy);
     Task DeleteAsync(Guid id);
 }

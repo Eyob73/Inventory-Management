@@ -30,6 +30,21 @@ public class InventoryTransactionConfiguration : IEntityTypeConfiguration<Invent
         builder.Property(t => t.VariantSKU)
             .HasMaxLength(50);
 
+        builder.Property(t => t.UnitCost)
+            .HasColumnType("numeric(18,2)");
+
+        builder.Property(t => t.TotalCost)
+            .HasColumnType("numeric(18,2)");
+
+        builder.Property(t => t.IdempotencyKey)
+            .HasMaxLength(128);
+
+        builder.HasIndex(t => new { t.TenantId, t.IdempotencyKey })
+            .IsUnique()
+            .HasFilter("\"TenantId\" IS NOT NULL AND \"IdempotencyKey\" IS NOT NULL");
+
+        builder.HasIndex(t => t.TenantId);
+        builder.HasIndex(t => t.StockBatchId);
         builder.HasIndex(t => t.ProductId);
         builder.HasIndex(t => t.ProductVariantId);
         builder.HasIndex(t => t.CreatedAt);
@@ -46,5 +61,11 @@ public class InventoryTransactionConfiguration : IEntityTypeConfiguration<Invent
             .WithMany(v => v.InventoryTransactions)
             .HasForeignKey(t => t.ProductVariantId)
             .OnDelete(DeleteBehavior.Restrict);
+
+        builder.HasOne(t => t.StockBatch)
+            .WithMany()
+            .HasForeignKey(t => t.StockBatchId)
+            .IsRequired(false)
+            .OnDelete(DeleteBehavior.SetNull);
     }
 }

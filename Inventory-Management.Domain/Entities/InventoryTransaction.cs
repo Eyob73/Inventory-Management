@@ -17,9 +17,14 @@ public class InventoryTransaction : IMultiTenant
     public int Quantity { get; set; }
     public int PreviousQuantity { get; set; }
     public int NewQuantity { get; set; }
+    public decimal? UnitCost { get; set; }
+    public decimal? TotalCost { get; set; }
+    public Guid? StockBatchId { get; set; }
+    public StockBatch? StockBatch { get; set; }
     public Guid? ReferenceId { get; set; }
     public string? ReferenceType { get; set; }
     public string? Notes { get; set; }
+    public string? IdempotencyKey { get; set; }
     public DateTime CreatedAt { get; set; } = DateTime.UtcNow;
     public string? CreatedBy { get; set; }
 }

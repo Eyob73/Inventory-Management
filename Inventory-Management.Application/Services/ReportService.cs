@@ -29,6 +29,7 @@ public class ReportService : IReportService
     private readonly IGenericRepository<ProductVariant>? _variants;
     private readonly IGenericRepository<Tenant>? _tenants;
     private readonly ICurrentTenant? _currentTenant;
+    private readonly IGenericRepository<StockBatch>? _stockBatches;
 
     public ReportService(
         IGenericRepository<Sale> sales,
@@ -42,7 +43,8 @@ public class ReportService : IReportService
         IUserService userService,
         IGenericRepository<ProductVariant>? variants = null,
         IGenericRepository<Tenant>? tenants = null,
-        ICurrentTenant? currentTenant = null)
+        ICurrentTenant? currentTenant = null,
+        IGenericRepository<StockBatch>? stockBatches = null)
     {
         _sales = sales;
         _saleItems = saleItems;
@@ -56,6 +58,7 @@ public class ReportService : IReportService
         _variants = variants;
         _tenants = tenants;
         _currentTenant = currentTenant;
+        _stockBatches = stockBatches;
     }
 
     public async Task<DashboardReportDto> GetDashboardAsync(ReportFilterDto filter, CancellationToken cancellationToken = default)
@@ -335,16 +338,16 @@ public class ReportService : IReportService
                 _saleItems.Query().AsNoTracking()
                     .Where(i => i.Sale != null && i.Sale.Status == CompletedSale && i.Sale.SaleDate >= start && i.Sale.SaleDate <= end),
                 filter)
-            .Select(i => new { i.ProductId, i.ProductVariantId, i.ProductName, i.VariantName, i.SKU, i.Quantity, i.TotalPrice })
+            .Select(i => new { i.ProductId, i.ProductVariantId, i.ProductName, i.VariantName, i.SKU, i.Quantity, i.ReturnedQuantity, i.TotalPrice, i.UnitCost, i.TotalCost, i.ReturnedTotalCost })
             .ToListAsync(cancellationToken);
 
         var soldByProduct = soldItems
             .GroupBy(i => i.ProductId)
             .ToDictionary(g => g.Key, g => new
             {
-                Qty = g.Sum(x => x.Quantity),
-                Revenue = g.Sum(x => x.TotalPrice),
-                Cogs = g.Sum(x => x.Quantity * (x.ProductVariantId.HasValue && variantCosts.TryGetValue(x.ProductVariantId.Value, out var vc) ? vc : costs.GetValueOrDefault(x.ProductId)))
+                Qty = g.Sum(x => Math.Max(0, x.Quantity - x.ReturnedQuantity)),
+                Revenue = g.Sum(x => ComputeNetLineRevenue(x.Quantity, x.ReturnedQuantity, x.TotalPrice)),
+                Cogs = g.Sum(x => ComputeNetLineCogs(x.Quantity, x.ReturnedQuantity, x.UnitCost, x.TotalCost, x.ReturnedTotalCost, x.ProductId, x.ProductVariantId, costs, variantCosts))
             });
 
         var purchased = await ApplyPurchaseItemFilters(
@@ -375,7 +378,7 @@ public class ReportService : IReportService
             var units = s?.Qty ?? 0;
             var revenue = s?.Revenue ?? 0m;
             var fallbackUnitCost = costs.GetValueOrDefault(p.Id, p.Cost);
-            var cogs = s != null ? (s.Cogs > 0 ? s.Cogs : units * fallbackUnitCost) : 0m;
+            var cogs = s != null ? s.Cogs : 0m;
             return new ProductPerformanceRowDto
             {
                 ProductId = p.Id,
@@ -396,7 +399,12 @@ public class ReportService : IReportService
             var soldByVariant = soldItems
                 .Where(i => i.ProductVariantId.HasValue)
                 .GroupBy(i => i.ProductVariantId!.Value)
-                .ToDictionary(g => g.Key, g => new { Qty = g.Sum(x => x.Quantity), Revenue = g.Sum(x => x.TotalPrice) });
+                .ToDictionary(g => g.Key, g => new
+                {
+                    Qty = g.Sum(x => Math.Max(0, x.Quantity - x.ReturnedQuantity)),
+                    Revenue = g.Sum(x => ComputeNetLineRevenue(x.Quantity, x.ReturnedQuantity, x.TotalPrice)),
+                    Cogs = g.Sum(x => ComputeNetLineCogs(x.Quantity, x.ReturnedQuantity, x.UnitCost, x.TotalCost, x.ReturnedTotalCost, x.ProductId, x.ProductVariantId, costs, variantCosts))
+                });
 
             var purchasedByVariant = await ApplyPurchaseItemFilters(
                     _purchaseItems.Query().AsNoTracking()
@@ -433,6 +441,7 @@ public class ReportService : IReportService
                     var units = sv?.Qty ?? 0;
                     var revenue = sv?.Revenue ?? 0m;
                     var unitCost = variantCosts.GetValueOrDefault(v.Id, v.Cost > 0 ? v.Cost : v.PurchasePrice);
+                    var variantCogs = sv?.Cogs ?? Math.Round(units * unitCost, 2);
                     return new ProductPerformanceRowDto
                     {
                         ProductId = v.ProductId,
@@ -445,7 +454,7 @@ public class ReportService : IReportService
                         SalesRevenue = revenue,
                         PurchaseQuantity = purchasedByVariant.GetValueOrDefault(v.Id, 0),
                         CurrentStock = v.StockQuantity,
-                        Profit = Math.Round(revenue - (units * unitCost), 2)
+                        Profit = Math.Round(revenue - variantCogs, 2)
                     };
                 })
                 .OrderByDescending(r => r.UnitsSold)
@@ -859,8 +868,9 @@ public class ReportService : IReportService
     {
         var page = ClampPage(filter);
         var pageSize = ClampPageSize(filter);
-        var costs = await GetUnitCostsAsync(cancellationToken);
-        var variantCosts = await GetVariantUnitCostsAsync(cancellationToken);
+        var batchLookup = await InventoryValuationHelper.GetStockBatchTotalsAsync(_stockBatches, cancellationToken);
+        var purchaseCosts = await InventoryValuationHelper.GetPurchaseUnitCostsAsync(_purchaseItems, cancellationToken);
+        var variantPurchaseCosts = await InventoryValuationHelper.GetVariantPurchaseUnitCostsAsync(_purchaseItems, cancellationToken);
         var tenantThreshold = await GetTenantThresholdAsync(cancellationToken);
 
         var query = ApplyProductFilters(
@@ -904,13 +914,20 @@ public class ReportService : IReportService
                     if (hasSearch && !parentMatchedSearch && !variantMatchedSearch)
                         continue;
 
-                    var unitCost = variantCosts.GetValueOrDefault(v.Id, v.Cost > 0 ? v.Cost : v.PurchasePrice);
-                    allRows.Add(MapVariantInventoryRow(p, v, unitCost, tenantThreshold));
+                    var fallback = variantPurchaseCosts.GetValueOrDefault(v.Id, v.Cost > 0 ? v.Cost : v.PurchasePrice);
+                    InventoryValuationHelper.BatchTotals? bt = null;
+                    batchLookup.Variants.TryGetValue(v.Id, out bt);
+                    var (unitCost, invValue) = InventoryValuationHelper.ResolveRowValuation(v.StockQuantity, fallback, bt);
+                    allRows.Add(MapVariantInventoryRow(p, v, unitCost, invValue, tenantThreshold));
                 }
             }
             else
             {
-                allRows.Add(MapInventoryRow(p, costs.GetValueOrDefault(p.Id, p.Cost)));
+                var fallback = purchaseCosts.GetValueOrDefault(p.Id, p.Cost);
+                InventoryValuationHelper.BatchTotals? bt = null;
+                batchLookup.Simple.TryGetValue(p.Id, out bt);
+                var (unitCost, invValue) = InventoryValuationHelper.ResolveRowValuation(p.QuantityInStock, fallback, bt);
+                allRows.Add(MapInventoryRow(p, unitCost, invValue));
             }
         }
 
@@ -953,7 +970,7 @@ public class ReportService : IReportService
         };
     }
 
-    private static InventoryReportRowDto MapInventoryRow(Product p, decimal unitCost)
+    private static InventoryReportRowDto MapInventoryRow(Product p, decimal unitCost, decimal inventoryValue)
     {
         var status = p.QuantityInStock == 0
             ? "Out of Stock"
@@ -983,13 +1000,13 @@ public class ReportService : IReportService
             MaximumStockLevel = p.MaximumStockLevel,
             SellingPrice = p.Price,
             UnitCost = unitCost,
-            InventoryValue = InventoryValuationHelper.CalculateRowInventoryValue(p.QuantityInStock, unitCost),
+            InventoryValue = inventoryValue,
             StockStatus = status,
             RecommendedAction = action
         };
     }
 
-    private static InventoryReportRowDto MapVariantInventoryRow(Product p, ProductVariant v, decimal unitCost, int tenantThreshold)
+    private static InventoryReportRowDto MapVariantInventoryRow(Product p, ProductVariant v, decimal unitCost, decimal inventoryValue, int tenantThreshold)
     {
         var effectiveMin = ProductDtoMapper.GetEffectiveLowStockThreshold(v, tenantThreshold);
         var status = v.StockQuantity == 0
@@ -1023,7 +1040,7 @@ public class ReportService : IReportService
             MaximumStockLevel = v.MaximumStockLevel,
             SellingPrice = v.Price,
             UnitCost = unitCost,
-            InventoryValue = InventoryValuationHelper.CalculateRowInventoryValue(v.StockQuantity, unitCost),
+            InventoryValue = inventoryValue,
             StockStatus = status,
             RecommendedAction = action
         };
@@ -1031,8 +1048,45 @@ public class ReportService : IReportService
 
     // ── Aggregates ─────────────────────────────────────────────────
 
+    private static decimal ComputeNetLineRevenue(int quantity, int returnedQuantity, decimal totalPrice)
+    {
+        var netQty = Math.Max(0, quantity - returnedQuantity);
+        if (netQty == 0 || quantity <= 0)
+            return 0m;
+        if (returnedQuantity == 0)
+            return totalPrice;
+        return Math.Round(totalPrice * netQty / quantity, 2);
+    }
+
+    private static decimal ComputeNetLineCogs(
+        int quantity,
+        int returnedQuantity,
+        decimal? unitCost,
+        decimal? totalCost,
+        decimal returnedTotalCost,
+        Guid productId,
+        Guid? productVariantId,
+        IReadOnlyDictionary<Guid, decimal> costs,
+        IReadOnlyDictionary<Guid, decimal> variantCosts)
+    {
+        var netQty = Math.Max(0, quantity - returnedQuantity);
+        if (netQty == 0)
+            return 0m;
+
+        if (totalCost.HasValue)
+            return Math.Max(0m, totalCost.Value - returnedTotalCost);
+
+        if (unitCost.HasValue)
+            return Math.Round(netQty * unitCost.Value, 2);
+
+        var fallback = productVariantId.HasValue && variantCosts.TryGetValue(productVariantId.Value, out var vc)
+            ? vc
+            : costs.GetValueOrDefault(productId);
+        return Math.Round(netQty * fallback, 2);
+    }
+
     private async Task<decimal> SumCompletedSalesAsync(DateTime start, DateTime end, ReportFilterDto filter, CancellationToken ct)
-        => await ApplySaleFilters(CompletedSales(start, end), filter).SumAsync(s => (decimal?)s.TotalAmount, ct) ?? 0m;
+        => await ApplySaleFilters(CompletedSales(start, end), filter).SumAsync(s => (decimal?)(s.TotalAmount - s.ReturnedAmount), ct) ?? 0m;
 
     private async Task<decimal> SumCompletedPurchasesAsync(DateTime start, DateTime end, ReportFilterDto filter, CancellationToken ct)
         => await ApplyPurchaseFilters(CompletedPurchases(start, end), filter).SumAsync(p => (decimal?)p.TotalAmount, ct) ?? 0m;
@@ -1042,7 +1096,7 @@ public class ReportService : IReportService
                 _saleItems.Query().AsNoTracking()
                     .Where(i => i.Sale != null && i.Sale.Status == CompletedSale && i.Sale.SaleDate >= start && i.Sale.SaleDate <= end),
                 filter)
-            .SumAsync(i => (int?)i.Quantity, ct) ?? 0;
+            .SumAsync(i => (int?)(i.Quantity - i.ReturnedQuantity), ct) ?? 0;
 
     private async Task<decimal> SumCogsAsync(
         DateTime start,
@@ -1056,16 +1110,12 @@ public class ReportService : IReportService
                 _saleItems.Query().AsNoTracking()
                     .Where(i => i.Sale != null && i.Sale.Status == CompletedSale && i.Sale.SaleDate >= start && i.Sale.SaleDate <= end),
                 filter)
-            .Select(i => new { i.ProductId, i.ProductVariantId, i.Quantity })
+            .Select(i => new { i.ProductId, i.ProductVariantId, i.Quantity, i.ReturnedQuantity, i.UnitCost, i.TotalCost, i.ReturnedTotalCost })
             .ToListAsync(ct);
 
-        return Math.Round(items.Sum(i =>
-        {
-            var unitCost = i.ProductVariantId.HasValue && variantCosts.TryGetValue(i.ProductVariantId.Value, out var vc)
-                ? vc
-                : costs.GetValueOrDefault(i.ProductId);
-            return i.Quantity * unitCost;
-        }), 2);
+        return Math.Round(items.Sum(i => ComputeNetLineCogs(
+            i.Quantity, i.ReturnedQuantity, i.UnitCost, i.TotalCost, i.ReturnedTotalCost,
+            i.ProductId, i.ProductVariantId, costs, variantCosts)), 2);
     }
 
     private async Task<decimal> SumProfitAsync(
@@ -1085,7 +1135,7 @@ public class ReportService : IReportService
     {
         var rows = await ApplySaleFilters(CompletedSales(start, end), filter)
             .GroupBy(s => new { s.SaleDate.Year, s.SaleDate.Month, s.SaleDate.Day })
-            .Select(g => new { g.Key.Year, g.Key.Month, g.Key.Day, Amount = g.Sum(x => x.TotalAmount), Count = g.Count() })
+            .Select(g => new { g.Key.Year, g.Key.Month, g.Key.Day, Amount = g.Sum(x => x.TotalAmount - x.ReturnedAmount), Count = g.Count() })
             .ToListAsync(ct);
 
         return FillDays(start, end, rows.Select(r => (new DateTime(r.Year, r.Month, r.Day, 0, 0, 0, DateTimeKind.Utc), r.Amount, r.Count)));
@@ -1113,44 +1163,48 @@ public class ReportService : IReportService
                 _saleItems.Query().AsNoTracking()
                     .Where(i => i.Sale != null && i.Sale.Status == CompletedSale && i.Sale.SaleDate >= start && i.Sale.SaleDate <= end),
                 filter)
-            .Select(i => new { i.Sale!.SaleDate, i.ProductId, i.ProductVariantId, i.Quantity })
+            .Select(i => new { i.Sale!.SaleDate, i.ProductId, i.ProductVariantId, i.Quantity, i.ReturnedQuantity, i.UnitCost, i.TotalCost, i.ReturnedTotalCost })
             .ToListAsync(ct);
 
         var grouped = items
             .GroupBy(i => i.SaleDate.Date)
             .Select(g => (
                 Date: DateTime.SpecifyKind(g.Key, DateTimeKind.Utc),
-                Amount: g.Sum(x =>
-                {
-                    var unitCost = x.ProductVariantId.HasValue && variantCosts.TryGetValue(x.ProductVariantId.Value, out var vc)
-                        ? vc
-                        : costs.GetValueOrDefault(x.ProductId);
-                    return x.Quantity * unitCost;
-                }),
+                Amount: g.Sum(x => ComputeNetLineCogs(
+                    x.Quantity, x.ReturnedQuantity, x.UnitCost, x.TotalCost, x.ReturnedTotalCost,
+                    x.ProductId, x.ProductVariantId, costs, variantCosts)),
                 Count: g.Count()));
 
         return FillDays(start, end, grouped);
     }
 
     private async Task<List<NamedAmountDto>> TopSoldProductsAsync(DateTime start, DateTime end, ReportFilterDto filter, int take, CancellationToken ct)
-        => await ApplySaleItemFilters(
+    {
+        var items = await ApplySaleItemFilters(
                 _saleItems.Query().AsNoTracking()
                     .Where(i => i.Sale != null && i.Sale.Status == CompletedSale && i.Sale.SaleDate >= start && i.Sale.SaleDate <= end),
                 filter)
+            .Select(i => new { i.ProductId, i.ProductName, i.Quantity, i.ReturnedQuantity, i.TotalPrice })
+            .ToListAsync(ct);
+
+        return items
             .GroupBy(i => new { i.ProductId, Name = i.ProductName })
             .Select(g => new NamedAmountDto
             {
                 Id = g.Key.ProductId,
                 Name = g.Key.Name,
-                Quantity = g.Sum(x => x.Quantity),
-                Amount = g.Sum(x => x.TotalPrice)
+                Quantity = g.Sum(x => Math.Max(0, x.Quantity - x.ReturnedQuantity)),
+                Amount = g.Sum(x => ComputeNetLineRevenue(x.Quantity, x.ReturnedQuantity, x.TotalPrice))
             })
+            .Where(x => x.Quantity > 0)
             .OrderByDescending(x => x.Quantity)
             .Take(take)
-            .ToListAsync(ct);
+            .ToList();
+    }
 
     private async Task<List<NamedAmountDto>> TopSoldVariantsAsync(DateTime start, DateTime end, ReportFilterDto filter, int take, CancellationToken ct)
-        => await ApplySaleItemFilters(
+    {
+        var items = await ApplySaleItemFilters(
                 _saleItems.Query().AsNoTracking()
                     .Where(i => i.Sale != null
                         && i.Sale.Status == CompletedSale
@@ -1158,44 +1212,55 @@ public class ReportService : IReportService
                         && i.Sale.SaleDate <= end
                         && i.ProductVariantId.HasValue),
                 filter)
-            .GroupBy(i => new
-            {
-                VariantId = i.ProductVariantId!.Value,
-                i.ProductName,
-                VariantName = i.VariantName ?? string.Empty
-            })
+            .Select(i => new { VariantId = i.ProductVariantId!.Value, i.ProductName, VariantName = i.VariantName ?? string.Empty, i.Quantity, i.ReturnedQuantity, i.TotalPrice })
+            .ToListAsync(ct);
+
+        return items
+            .GroupBy(i => new { i.VariantId, i.ProductName, i.VariantName })
             .Select(g => new NamedAmountDto
             {
                 Id = g.Key.VariantId,
                 Name = string.IsNullOrWhiteSpace(g.Key.VariantName)
                     ? g.Key.ProductName
                     : $"{g.Key.ProductName} - {g.Key.VariantName}",
-                Quantity = g.Sum(x => x.Quantity),
-                Amount = g.Sum(x => x.TotalPrice)
+                Quantity = g.Sum(x => Math.Max(0, x.Quantity - x.ReturnedQuantity)),
+                Amount = g.Sum(x => ComputeNetLineRevenue(x.Quantity, x.ReturnedQuantity, x.TotalPrice))
             })
+            .Where(x => x.Quantity > 0)
             .OrderByDescending(x => x.Quantity)
             .Take(take)
-            .ToListAsync(ct);
+            .ToList();
+    }
 
     private async Task<List<NamedAmountDto>> SalesByCategoryAsync(DateTime start, DateTime end, ReportFilterDto filter, CancellationToken ct)
-        => await ApplySaleItemFilters(
+    {
+        var items = await ApplySaleItemFilters(
                 _saleItems.Query().AsNoTracking()
                     .Where(i => i.Sale != null && i.Sale.Status == CompletedSale && i.Sale.SaleDate >= start && i.Sale.SaleDate <= end),
                 filter)
-            .GroupBy(i => new
+            .Select(i => new
             {
                 CategoryId = i.Product != null ? i.Product.CategoryId : Guid.Empty,
-                Name = i.Product != null && i.Product.Category != null ? i.Product.Category.Name : "Uncategorized"
+                Name = i.Product != null && i.Product.Category != null ? i.Product.Category.Name : "Uncategorized",
+                i.Quantity,
+                i.ReturnedQuantity,
+                i.TotalPrice
             })
+            .ToListAsync(ct);
+
+        return items
+            .GroupBy(i => new { i.CategoryId, i.Name })
             .Select(g => new NamedAmountDto
             {
                 Id = g.Key.CategoryId,
                 Name = g.Key.Name,
-                Amount = g.Sum(x => x.TotalPrice),
-                Quantity = g.Sum(x => x.Quantity)
+                Amount = g.Sum(x => ComputeNetLineRevenue(x.Quantity, x.ReturnedQuantity, x.TotalPrice)),
+                Quantity = g.Sum(x => Math.Max(0, x.Quantity - x.ReturnedQuantity))
             })
+            .Where(x => x.Quantity > 0)
             .OrderByDescending(x => x.Amount)
-            .ToListAsync(ct);
+            .ToList();
+    }
 
     private async Task<(int Low, int Out, int LowVariants, int TotalVariants)> StockCountsAsync(ReportFilterDto filter, CancellationToken ct)
     {
@@ -1242,8 +1307,11 @@ public class ReportService : IReportService
         return (low, outOfStock, lowVariants, totalVariants);
     }
 
-    private Task<Dictionary<Guid, decimal>> GetUnitCostsAsync(CancellationToken ct)
-        => InventoryValuationHelper.GetUnitCostsAsync(_products, _purchaseItems, ct);
+    private async Task<Dictionary<Guid, decimal>> GetUnitCostsAsync(CancellationToken ct)
+    {
+        var batchLookup = await InventoryValuationHelper.GetStockBatchTotalsAsync(_stockBatches, ct);
+        return await InventoryValuationHelper.GetUnitCostsAsync(_products, _purchaseItems, ct, batchLookup);
+    }
 
     private async Task<Dictionary<Guid, decimal>> GetVariantUnitCostsAsync(CancellationToken ct)
     {
@@ -1268,6 +1336,15 @@ public class ReportService : IReportService
         foreach (var row in purchaseCosts)
         {
             dict[row.Key] = row.Value;
+        }
+
+        var batchLookup = await InventoryValuationHelper.GetStockBatchTotalsAsync(_stockBatches, ct);
+        foreach (var (variantId, totals) in batchLookup.Variants)
+        {
+            if (totals.RemainingQuantity > 0)
+            {
+                dict[variantId] = Math.Round(totals.RemainingValue / totals.RemainingQuantity, 2);
+            }
         }
 
         return dict;

@@ -8,6 +8,12 @@ public class SaleItemConfiguration : IEntityTypeConfiguration<SaleItem>
 {
     public void Configure(EntityTypeBuilder<SaleItem> builder)
     {
+        builder.ToTable(t =>
+        {
+            t.HasCheckConstraint("CK_SaleItems_ReturnedQuantity_Range", "\"ReturnedQuantity\" >= 0 AND \"ReturnedQuantity\" <= \"Quantity\"");
+            t.HasCheckConstraint("CK_SaleItems_UnitCost_NonNegative", "\"UnitCost\" IS NULL OR \"UnitCost\" >= 0");
+        });
+
         builder.HasKey(si => si.Id);
 
         builder.Property(si => si.ProductName)
@@ -33,6 +39,19 @@ public class SaleItemConfiguration : IEntityTypeConfiguration<SaleItem>
 
         builder.Property(si => si.TotalPrice)
             .HasColumnType("numeric(18,2)");
+
+        builder.Property(si => si.UnitCost)
+            .HasColumnType("numeric(18,2)");
+
+        builder.Property(si => si.TotalCost)
+            .HasColumnType("numeric(18,2)");
+
+        builder.Property(si => si.ReturnedQuantity)
+            .HasDefaultValue(0);
+
+        builder.Property(si => si.ReturnedTotalCost)
+            .HasColumnType("numeric(18,2)")
+            .HasDefaultValue(0m);
 
         builder.Property(si => si.BottleDepositAmount)
             .HasColumnType("numeric(18,2)");

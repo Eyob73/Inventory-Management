@@ -7,7 +7,6 @@ using Inventory_Management.Application.Interfaces.Services;
 using Inventory_Management.Domain.Entities;
 using Inventory_Management.Domain.Enums;
 using Microsoft.EntityFrameworkCore;
-using Microsoft.Extensions.DependencyInjection;
 
 namespace Inventory_Management.Application.Services;
 
@@ -21,6 +20,9 @@ public class InventoryService : IInventoryService
     private readonly IUnitOfWork _unitOfWork;
     private readonly INotificationService _notificationService;
     private readonly IBackgroundTaskQueue _taskQueue;
+    private readonly IGenericRepository<StockBatch>? _stockBatchRepository;
+    private readonly IGenericRepository<StockBatchAllocation>? _stockBatchAllocationRepository;
+    private readonly IGenericRepository<PurchaseItem>? _purchaseItemRepository;
 
     public InventoryService(
         IGenericRepository<Product> productRepository,
@@ -30,7 +32,10 @@ public class InventoryService : IInventoryService
         IUnitOfWork unitOfWork,
         INotificationService notificationService,
         IBackgroundTaskQueue taskQueue,
-        IGenericRepository<ProductVariant>? variantRepository = null)
+        IGenericRepository<ProductVariant>? variantRepository = null,
+        IGenericRepository<StockBatch>? stockBatchRepository = null,
+        IGenericRepository<StockBatchAllocation>? stockBatchAllocationRepository = null,
+        IGenericRepository<PurchaseItem>? purchaseItemRepository = null)
     {
         _productRepository = productRepository;
         _transactionRepository = transactionRepository;
@@ -40,6 +45,9 @@ public class InventoryService : IInventoryService
         _notificationService = notificationService;
         _taskQueue = taskQueue;
         _variantRepository = variantRepository;
+        _stockBatchRepository = stockBatchRepository;
+        _stockBatchAllocationRepository = stockBatchAllocationRepository;
+        _purchaseItemRepository = purchaseItemRepository;
     }
 
     public Task IncreaseStockAsync(
@@ -52,7 +60,7 @@ public class InventoryService : IInventoryService
         string? createdBy)
         => IncreaseStockAsync(productId, null, quantity, type, referenceId, referenceType, notes, createdBy);
 
-    public Task IncreaseStockAsync(
+    public async Task IncreaseStockAsync(
         Guid productId,
         Guid? productVariantId,
         int quantity,
@@ -65,7 +73,7 @@ public class InventoryService : IInventoryService
         if (quantity <= 0)
             throw new ArgumentException("Quantity to increase must be greater than zero.");
 
-        return ApplyAsync(productId, productVariantId, quantity, type, referenceId, referenceType, notes, createdBy);
+        await ApplyAsync(productId, productVariantId, quantity, type, referenceId, referenceType, notes, createdBy);
     }
 
     public Task DecreaseStockAsync(
@@ -78,7 +86,7 @@ public class InventoryService : IInventoryService
         string? createdBy)
         => DecreaseStockAsync(productId, null, quantity, type, referenceId, referenceType, notes, createdBy);
 
-    public Task DecreaseStockAsync(
+    public async Task DecreaseStockAsync(
         Guid productId,
         Guid? productVariantId,
         int quantity,
@@ -91,20 +99,180 @@ public class InventoryService : IInventoryService
         if (quantity <= 0)
             throw new ArgumentException("Quantity to decrease must be greater than zero.");
 
-        return ApplyAsync(productId, productVariantId, -quantity, type, referenceId, referenceType, notes, createdBy);
+        await ApplyAsync(productId, productVariantId, -quantity, type, referenceId, referenceType, notes, createdBy);
+    }
+
+    public Task<Guid> ApplyStockChangeAsync(
+        Guid productId,
+        Guid? productVariantId,
+        int delta,
+        InventoryTransactionType type,
+        Guid? referenceId,
+        string? referenceType,
+        string? notes,
+        string? createdBy,
+        decimal? unitCost = null,
+        decimal? totalCost = null,
+        Guid? stockBatchId = null,
+        string? idempotencyKey = null)
+    {
+        if (delta == 0)
+            throw new ArgumentException("Stock change quantity cannot be zero.");
+
+        return ApplyAsync(
+            productId,
+            productVariantId,
+            delta,
+            type,
+            referenceId,
+            referenceType,
+            notes,
+            createdBy,
+            unitCost,
+            totalCost,
+            stockBatchId,
+            idempotencyKey);
     }
 
     public Task AdjustStockAsync(Guid productId, int delta, string? notes, string? createdBy)
-        => AdjustStockAsync(productId, null, delta, notes, createdBy);
+        => AdjustStockAsync(productId, null, delta, notes, createdBy, null, null, null, null);
 
-    public async Task AdjustStockAsync(Guid productId, Guid? productVariantId, int delta, string? notes, string? createdBy)
+    public Task AdjustStockAsync(Guid productId, Guid? productVariantId, int delta, string? notes, string? createdBy)
+        => AdjustStockAsync(productId, productVariantId, delta, notes, createdBy, null, null, null, null);
+
+    public async Task AdjustStockAsync(
+        Guid productId,
+        Guid? productVariantId,
+        int delta,
+        string? notes,
+        string? createdBy,
+        decimal? unitCost,
+        Guid? stockBatchId = null,
+        string? batchNumber = null,
+        string? idempotencyKey = null)
     {
         if (delta == 0)
             throw new ArgumentException("Adjustment quantity cannot be zero.");
 
+        if (unitCost.HasValue && unitCost.Value < 0)
+            throw new ArgumentException("Unit cost cannot be negative.");
+
+        var normalizedKey = string.IsNullOrWhiteSpace(idempotencyKey) ? null : idempotencyKey.Trim();
+        if (normalizedKey != null && normalizedKey.Length > 128)
+            normalizedKey = normalizedKey[..128];
+
         await _unitOfWork.ExecuteInTransactionAsync(async () =>
         {
-            await ApplyAsync(productId, productVariantId, delta, InventoryTransactionType.Adjustment, null, "Adjustment", notes, createdBy);
+            if (normalizedKey != null)
+            {
+                var exists = await _transactionRepository.Query()
+                    .AsNoTracking()
+                    .AnyAsync(t => t.IdempotencyKey == normalizedKey);
+                if (exists)
+                    return;
+            }
+
+            var product = await _productRepository.GetByIdAsync(productId)
+                ?? throw new KeyNotFoundException($"Product with ID {productId} was not found.");
+
+            ProductVariant? variant = null;
+            if (productVariantId.HasValue && productVariantId.Value != Guid.Empty && product.HasVariants && _variantRepository != null)
+            {
+                variant = await _variantRepository.GetByIdAsync(productVariantId.Value);
+            }
+
+            var defaultCost = variant != null
+                ? StockBatchHelper.GetDefaultVariantCost(variant, product)
+                : product.Cost;
+
+            decimal? resolvedUnitCost = null;
+            decimal? resolvedTotalCost = null;
+            Guid? resolvedBatchId = null;
+
+            if (delta > 0)
+            {
+                var costPerUnit = Math.Round(unitCost ?? defaultCost, 2);
+                if (costPerUnit < 0)
+                    throw new ArgumentException("Unit cost cannot be negative.");
+
+                resolvedUnitCost = costPerUnit;
+                resolvedTotalCost = Math.Round(delta * costPerUnit, 2);
+
+                if (_stockBatchRepository != null)
+                {
+                    var now = DateTime.UtcNow;
+                    var effectiveBatchNo = string.IsNullOrWhiteSpace(batchNumber)
+                        ? $"ADJ-{now:yyyyMMdd}-{Guid.NewGuid().ToString("N")[..6].ToUpperInvariant()}"
+                        : batchNumber.Trim();
+
+                    var batch = await StockBatchHelper.CreateBatchAsync(
+                        _stockBatchRepository,
+                        _currentTenant?.TenantId ?? product.TenantId,
+                        product.Id,
+                        productVariantId.HasValue && productVariantId.Value != Guid.Empty ? productVariantId : null,
+                        delta,
+                        costPerUnit,
+                        StockBatchSourceType.Adjustment,
+                        effectiveBatchNo,
+                        now,
+                        notes: notes,
+                        createdBy: createdBy);
+
+                    resolvedBatchId = batch.Id;
+                }
+
+                await ApplyAsync(
+                    productId,
+                    productVariantId,
+                    delta,
+                    InventoryTransactionType.Adjustment,
+                    null,
+                    "Adjustment",
+                    notes,
+                    createdBy,
+                    resolvedUnitCost,
+                    resolvedTotalCost,
+                    resolvedBatchId,
+                    normalizedKey);
+            }
+            else
+            {
+                var absQty = Math.Abs(delta);
+                var txId = await ApplyAsync(
+                    productId,
+                    productVariantId,
+                    delta,
+                    InventoryTransactionType.Adjustment,
+                    null,
+                    "Adjustment",
+                    notes,
+                    createdBy,
+                    idempotencyKey: normalizedKey);
+
+                if (_stockBatchRepository != null && _stockBatchAllocationRepository != null)
+                {
+                    var consumed = await StockBatchHelper.ConsumeBatchesFifoAsync(
+                        _stockBatchRepository,
+                        _stockBatchAllocationRepository,
+                        _currentTenant?.TenantId ?? product.TenantId,
+                        product.Id,
+                        productVariantId.HasValue && productVariantId.Value != Guid.Empty ? productVariantId : null,
+                        absQty,
+                        defaultCost,
+                        StockBatchAllocationType.AdjustmentOut,
+                        inventoryTransactionId: txId,
+                        preferredBatchId: stockBatchId);
+
+                    var tx = await _transactionRepository.GetByIdAsync(txId);
+                    if (tx != null)
+                    {
+                        tx.UnitCost = consumed.UnitCost;
+                        tx.TotalCost = consumed.TotalCost;
+                        tx.StockBatchId = consumed.SingleBatchId;
+                    }
+                }
+            }
+
             await _unitOfWork.SaveChangesAsync();
         });
     }
@@ -118,6 +286,7 @@ public class InventoryService : IInventoryService
             .AsNoTracking()
             .Include(t => t.Product)
             .Include(t => t.ProductVariant)
+            .Include(t => t.StockBatch)
             .AsQueryable();
 
         if (filter.ProductId.HasValue && filter.ProductId != Guid.Empty)
@@ -151,6 +320,7 @@ public class InventoryService : IInventoryService
                 (t.Product != null && (t.Product.Name.ToLower().Contains(term) || t.Product.SKU.ToLower().Contains(term)))
                 || (t.VariantName != null && t.VariantName.ToLower().Contains(term))
                 || (t.VariantSKU != null && t.VariantSKU.ToLower().Contains(term))
+                || (t.StockBatch != null && t.StockBatch.BatchNumber.ToLower().Contains(term))
                 || (t.Notes != null && t.Notes.ToLower().Contains(term))
                 || (t.ReferenceType != null && t.ReferenceType.ToLower().Contains(term)));
         }
@@ -197,10 +367,77 @@ public class InventoryService : IInventoryService
             .AsNoTracking()
             .Include(t => t.Product)
             .Include(t => t.ProductVariant)
+            .Include(t => t.StockBatch)
             .Where(t => t.ProductId == productId)
             .OrderByDescending(t => t.CreatedAt)
             .Take(10)
             .ToListAsync();
+
+        var openBatchEntities = _stockBatchRepository != null
+            ? await _stockBatchRepository.Query()
+                .AsNoTracking()
+                .Include(sb => sb.Product)
+                .Include(sb => sb.ProductVariant)
+                .Include(sb => sb.PurchaseItem)
+                    .ThenInclude(pi => pi!.Purchase)
+                .Where(sb => sb.ProductId == productId && sb.RemainingQuantity > 0)
+                .OrderBy(sb => sb.ReceivedAt)
+                .ThenBy(sb => sb.CreatedAt)
+                .ToListAsync()
+            : [];
+
+        var batchLookup = await InventoryValuationHelper.GetStockBatchTotalsAsync(_stockBatchRepository);
+        var simplePurchaseCosts = await InventoryValuationHelper.GetPurchaseUnitCostsAsync(_purchaseItemRepository);
+        var variantPurchaseCosts = await InventoryValuationHelper.GetVariantPurchaseUnitCostsAsync(_purchaseItemRepository);
+
+        decimal productAvgCost;
+        decimal productInvValue;
+        var variantItems = new List<VariantStockItemDto>();
+
+        if (product.HasVariants)
+        {
+            decimal totalValue = 0m;
+            int totalQty = 0;
+
+            foreach (var v in variants)
+            {
+                var fallback = variantPurchaseCosts.GetValueOrDefault(v.Id, StockBatchHelper.GetDefaultVariantCost(v, product));
+                InventoryValuationHelper.BatchTotals? bt = null;
+                batchLookup.Variants.TryGetValue(v.Id, out bt);
+                var (unitCost, invValue) = InventoryValuationHelper.ResolveRowValuation(v.StockQuantity, fallback, bt);
+
+                totalValue += invValue;
+                totalQty += v.StockQuantity;
+
+                variantItems.Add(new VariantStockItemDto
+                {
+                    VariantId = v.Id,
+                    VariantName = v.Name,
+                    SKU = v.SKU,
+                    Barcode = v.Barcode,
+                    StockQuantity = v.StockQuantity,
+                    MinimumStockLevel = v.MinimumStockLevel,
+                    MaximumStockLevel = v.MaximumStockLevel,
+                    ReorderLevel = v.ReorderLevel,
+                    IsActive = v.IsActive,
+                    IsLowStock = ProductDtoMapper.IsVariantLowStock(v, tenantThreshold),
+                    DefaultCost = v.Cost,
+                    PurchasePrice = v.PurchasePrice,
+                    AverageUnitCost = unitCost,
+                    InventoryValue = invValue
+                });
+            }
+
+            productInvValue = Math.Round(totalValue, 2);
+            productAvgCost = totalQty > 0 ? Math.Round(productInvValue / totalQty, 2) : product.Cost;
+        }
+        else
+        {
+            var fallback = simplePurchaseCosts.GetValueOrDefault(product.Id, product.Cost);
+            InventoryValuationHelper.BatchTotals? bt = null;
+            batchLookup.Simple.TryGetValue(product.Id, out bt);
+            (productAvgCost, productInvValue) = InventoryValuationHelper.ResolveRowValuation(product.QuantityInStock, fallback, bt);
+        }
 
         return new ProductStockDto
         {
@@ -210,24 +447,139 @@ public class InventoryService : IInventoryService
             HasVariants = product.HasVariants,
             QuantityInStock = product.HasVariants ? variants.Sum(v => v.StockQuantity) : product.QuantityInStock,
             MinimumStock = product.MinimumStock,
-            Variants = variants.Select(v => new VariantStockItemDto
-            {
-                VariantId = v.Id,
-                VariantName = v.Name,
-                SKU = v.SKU,
-                Barcode = v.Barcode,
-                StockQuantity = v.StockQuantity,
-                MinimumStockLevel = v.MinimumStockLevel,
-                MaximumStockLevel = v.MaximumStockLevel,
-                ReorderLevel = v.ReorderLevel,
-                IsActive = v.IsActive,
-                IsLowStock = ProductDtoMapper.IsVariantLowStock(v, tenantThreshold)
-            }).ToList(),
+            DefaultCost = product.Cost,
+            AverageUnitCost = productAvgCost,
+            InventoryValue = productInvValue,
+            Variants = variantItems,
+            OpenBatches = openBatchEntities.Select(MapBatch).ToList(),
             RecentTransactions = recent.Select(MapTransaction).ToList()
         };
     }
 
-    private async Task ApplyAsync(
+    public async Task<PagedResponse<StockBatchDto>> GetBatchesAsync(StockBatchFilterDto filter)
+    {
+        var page = Math.Max(1, filter.PageIndex);
+        var pageSize = Math.Clamp(filter.PageSize <= 0 ? 20 : filter.PageSize, 1, 200);
+
+        if (_stockBatchRepository == null)
+        {
+            return new PagedResponse<StockBatchDto>
+            {
+                Items = [],
+                TotalCount = 0,
+                Page = page,
+                PageSize = pageSize
+            };
+        }
+
+        var query = _stockBatchRepository.Query()
+            .AsNoTracking()
+            .Include(sb => sb.Product)
+            .Include(sb => sb.ProductVariant)
+            .Include(sb => sb.PurchaseItem)
+                .ThenInclude(pi => pi!.Purchase)
+            .AsQueryable();
+
+        if (!filter.IncludeDepleted)
+            query = query.Where(sb => sb.RemainingQuantity > 0);
+
+        if (filter.ProductId.HasValue && filter.ProductId.Value != Guid.Empty)
+            query = query.Where(sb => sb.ProductId == filter.ProductId.Value);
+
+        if (filter.ProductVariantId.HasValue && filter.ProductVariantId.Value != Guid.Empty)
+            query = query.Where(sb => sb.ProductVariantId == filter.ProductVariantId.Value);
+
+        if (!string.IsNullOrWhiteSpace(filter.SearchTerm))
+        {
+            var term = filter.SearchTerm.Trim().ToLower();
+            query = query.Where(sb =>
+                sb.BatchNumber.ToLower().Contains(term)
+                || (sb.Product != null && (sb.Product.Name.ToLower().Contains(term) || sb.Product.SKU.ToLower().Contains(term)))
+                || (sb.ProductVariant != null && (sb.ProductVariant.Name.ToLower().Contains(term) || sb.ProductVariant.SKU.ToLower().Contains(term)))
+                || (sb.PurchaseItem != null && sb.PurchaseItem.Purchase != null && sb.PurchaseItem.Purchase.PurchaseNumber.ToLower().Contains(term))
+                || (sb.Notes != null && sb.Notes.ToLower().Contains(term)));
+        }
+
+        var totalCount = await query.CountAsync();
+        var items = await query
+            .OrderBy(sb => sb.ReceivedAt)
+            .ThenBy(sb => sb.CreatedAt)
+            .Skip((page - 1) * pageSize)
+            .Take(pageSize)
+            .ToListAsync();
+
+        return new PagedResponse<StockBatchDto>
+        {
+            Items = items.Select(MapBatch).ToList(),
+            TotalCount = totalCount,
+            Page = page,
+            PageSize = pageSize
+        };
+    }
+
+    public async Task<ProductStockBatchesSummaryDto> GetProductBatchesAsync(
+        Guid productId,
+        Guid? productVariantId = null,
+        bool includeDepleted = false)
+    {
+        var product = await _productRepository.GetByIdAsync(productId)
+            ?? throw new KeyNotFoundException($"Product with ID {productId} was not found.");
+
+        ProductVariant? variant = null;
+        if (productVariantId.HasValue && productVariantId.Value != Guid.Empty && _variantRepository != null)
+        {
+            variant = await _variantRepository.Query()
+                .AsNoTracking()
+                .FirstOrDefaultAsync(v => v.Id == productVariantId.Value && v.ProductId == productId);
+        }
+
+        List<StockBatch> batches = [];
+        if (_stockBatchRepository != null)
+        {
+            var query = _stockBatchRepository.Query()
+                .AsNoTracking()
+                .Include(sb => sb.Product)
+                .Include(sb => sb.ProductVariant)
+                .Include(sb => sb.PurchaseItem)
+                    .ThenInclude(pi => pi!.Purchase)
+                .Where(sb => sb.ProductId == productId);
+
+            if (productVariantId.HasValue && productVariantId.Value != Guid.Empty)
+                query = query.Where(sb => sb.ProductVariantId == productVariantId.Value);
+
+            if (!includeDepleted)
+                query = query.Where(sb => sb.RemainingQuantity > 0);
+
+            batches = await query
+                .OrderBy(sb => sb.ReceivedAt)
+                .ThenBy(sb => sb.CreatedAt)
+                .ToListAsync();
+        }
+
+        var openBatches = batches.Where(b => b.RemainingQuantity > 0).ToList();
+        var totalQty = openBatches.Sum(b => b.RemainingQuantity);
+        var totalValue = Math.Round(openBatches.Sum(b => b.RemainingQuantity * b.UnitCost), 2);
+        var defaultCost = variant != null
+            ? StockBatchHelper.GetDefaultVariantCost(variant, product)
+            : product.Cost;
+        var avgCost = totalQty > 0 ? Math.Round(totalValue / totalQty, 2) : defaultCost;
+
+        return new ProductStockBatchesSummaryDto
+        {
+            ProductId = product.Id,
+            ProductName = product.Name,
+            ProductVariantId = variant?.Id,
+            VariantName = variant?.Name,
+            SKU = variant?.SKU ?? product.SKU,
+            DefaultCost = defaultCost,
+            TotalQuantity = totalQty,
+            TotalValue = totalValue,
+            AverageUnitCost = avgCost,
+            Batches = batches.Select(MapBatch).ToList()
+        };
+    }
+
+    private async Task<Guid> ApplyAsync(
         Guid productId,
         Guid? productVariantId,
         int delta,
@@ -235,7 +587,11 @@ public class InventoryService : IInventoryService
         Guid? referenceId,
         string? referenceType,
         string? notes,
-        string? createdBy)
+        string? createdBy,
+        decimal? unitCost = null,
+        decimal? totalCost = null,
+        Guid? stockBatchId = null,
+        string? idempotencyKey = null)
     {
         var product = await _productRepository.GetByIdAsync(productId)
             ?? throw new KeyNotFoundException($"Product with ID {productId} was not found.");
@@ -300,8 +656,6 @@ public class InventoryService : IInventoryService
             variant.UpdatedAt = DateTime.UtcNow;
             await _variantRepository.UpdateAsync(variant);
 
-            // Keep parent aggregated stock synchronized with active/non-deleted variants,
-            // or adjust simple product stock if variants were later disabled on this product.
             if (product.HasVariants)
             {
                 product.QuantityInStock = productVariants.Where(v => !v.IsDeleted).Sum(v => v.StockQuantity);
@@ -350,9 +704,11 @@ public class InventoryService : IInventoryService
             threshold = product.MinimumStock > 0 ? product.MinimumStock : tenantThreshold;
         }
 
+        var txId = Guid.NewGuid();
         await _transactionRepository.AddAsync(new InventoryTransaction
         {
-            Id = Guid.NewGuid(),
+            Id = txId,
+            TenantId = _currentTenant?.TenantId ?? product.TenantId,
             ProductId = product.Id,
             ProductVariantId = resolvedVariantId,
             VariantName = variantName,
@@ -361,9 +717,13 @@ public class InventoryService : IInventoryService
             Quantity = delta,
             PreviousQuantity = previous,
             NewQuantity = next,
+            UnitCost = unitCost.HasValue ? Math.Round(unitCost.Value, 2) : null,
+            TotalCost = totalCost.HasValue ? Math.Round(totalCost.Value, 2) : null,
+            StockBatchId = stockBatchId,
             ReferenceId = referenceId,
             ReferenceType = referenceType,
             Notes = notes,
+            IdempotencyKey = idempotencyKey,
             CreatedAt = DateTime.UtcNow,
             CreatedBy = createdBy
         });
@@ -451,6 +811,8 @@ public class InventoryService : IInventoryService
                     Link = $"/products/{product.Id}"
                 });
         }
+
+        return txId;
     }
 
     private static InventoryTransactionDto MapTransaction(InventoryTransaction t) => new()
@@ -468,10 +830,40 @@ public class InventoryService : IInventoryService
         Quantity = t.Quantity,
         PreviousQuantity = t.PreviousQuantity,
         NewQuantity = t.NewQuantity,
+        UnitCost = t.UnitCost,
+        TotalCost = t.TotalCost,
+        StockBatchId = t.StockBatchId,
+        BatchNumber = t.StockBatch?.BatchNumber,
         ReferenceId = t.ReferenceId,
         ReferenceType = t.ReferenceType,
         Notes = t.Notes,
         CreatedAt = t.CreatedAt,
         CreatedBy = t.CreatedBy
+    };
+
+    private static StockBatchDto MapBatch(StockBatch sb) => new()
+    {
+        Id = sb.Id,
+        TenantId = sb.TenantId,
+        ProductId = sb.ProductId,
+        ProductName = sb.Product?.Name ?? string.Empty,
+        ProductVariantId = sb.ProductVariantId,
+        VariantName = sb.ProductVariant?.Name,
+        SKU = sb.ProductVariant?.SKU ?? sb.Product?.SKU ?? string.Empty,
+        PurchaseItemId = sb.PurchaseItemId,
+        PurchaseId = sb.PurchaseItem?.PurchaseId,
+        PurchaseNumber = sb.PurchaseItem?.Purchase?.PurchaseNumber,
+        SourceType = sb.SourceType.ToString(),
+        SourceReferenceId = sb.SourceReferenceId,
+        BatchNumber = sb.BatchNumber,
+        InitialQuantity = sb.InitialQuantity,
+        RemainingQuantity = sb.RemainingQuantity,
+        UnitCost = sb.UnitCost,
+        TotalCost = sb.TotalCost,
+        RemainingValue = Math.Round(sb.RemainingQuantity * sb.UnitCost, 2),
+        ReceivedAt = sb.ReceivedAt,
+        Notes = sb.Notes,
+        CreatedBy = sb.CreatedBy,
+        CreatedAt = sb.CreatedAt
     };
 }

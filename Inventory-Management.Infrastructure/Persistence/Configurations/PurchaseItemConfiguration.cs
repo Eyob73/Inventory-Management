@@ -8,7 +8,15 @@ public class PurchaseItemConfiguration : IEntityTypeConfiguration<PurchaseItem>
 {
     public void Configure(EntityTypeBuilder<PurchaseItem> builder)
     {
+        builder.ToTable(t =>
+        {
+            t.HasCheckConstraint("CK_PurchaseItems_ReturnedQuantity_Range", "\"ReturnedQuantity\" >= 0 AND \"ReturnedQuantity\" <= \"Quantity\"");
+        });
+
         builder.HasKey(pi => pi.Id);
+
+        builder.Property(pi => pi.ReturnedQuantity)
+            .HasDefaultValue(0);
 
         builder.Property(pi => pi.UnitCost)
             .HasColumnType("numeric(18,2)");

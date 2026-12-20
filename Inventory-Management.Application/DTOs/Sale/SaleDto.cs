@@ -19,6 +19,7 @@ public class SaleDto
     public decimal DiscountAmount { get; set; }
     public decimal TaxAmount { get; set; }
     public decimal TotalAmount { get; set; }
+    public decimal ReturnedAmount { get; set; }
 
     public decimal TotalBottleDeposit { get; set; }
     public decimal AdditionalBottleDeposit { get; set; }

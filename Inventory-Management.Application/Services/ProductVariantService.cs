@@ -24,6 +24,7 @@ public class ProductVariantService : IProductVariantService
     private readonly IGenericRepository<SaleItem> _saleItemRepository;
     private readonly IGenericRepository<PurchaseItem> _purchaseItemRepository;
     private readonly IGenericRepository<InventoryTransaction> _transactionRepository;
+    private readonly IGenericRepository<StockBatch>? _stockBatchRepository;
     private readonly IGenericRepository<Tenant> _tenantRepository;
     private readonly IUnitOfWork _unitOfWork;
     private readonly IFileStorageService _fileStorageService;
@@ -47,7 +48,8 @@ public class ProductVariantService : IProductVariantService
         ILogger<ProductVariantService> logger,
         ICurrentTenant? currentTenant = null,
         INotificationService? notificationService = null,
-        IBackgroundTaskQueue? taskQueue = null)
+        IBackgroundTaskQueue? taskQueue = null,
+        IGenericRepository<StockBatch>? stockBatchRepository = null)
     {
         _productRepository = productRepository;
         _variantRepository = variantRepository;
@@ -57,6 +59,7 @@ public class ProductVariantService : IProductVariantService
         _saleItemRepository = saleItemRepository;
         _purchaseItemRepository = purchaseItemRepository;
         _transactionRepository = transactionRepository;
+        _stockBatchRepository = stockBatchRepository;
         _tenantRepository = tenantRepository;
         _unitOfWork = unitOfWork;
         _fileStorageService = fileStorageService;
@@ -623,7 +626,14 @@ public class ProductVariantService : IProductVariantService
                 existing.CombinationKey = combinationKey;
                 existing.Price = item.Price;
                 existing.Cost = item.Cost;
-                existing.PurchasePrice = item.PurchasePrice ?? item.Cost;
+                if (item.PurchasePrice.HasValue)
+                {
+                    existing.PurchasePrice = item.PurchasePrice.Value;
+                }
+                else if (existing.PurchasePrice <= 0)
+                {
+                    existing.PurchasePrice = item.Cost;
+                }
                 existing.MinimumStockLevel = item.MinimumStockLevel;
                 existing.MaximumStockLevel = item.MaximumStockLevel;
                 existing.ReorderLevel = item.ReorderLevel;
@@ -687,10 +697,32 @@ public class ProductVariantService : IProductVariantService
 
                 if (openingStock > 0)
                 {
+                    var tenantId = product.TenantId ?? _currentTenant?.TenantId;
+                    var openingUnitCost = Math.Round(StockBatchHelper.GetDefaultVariantCost(newVariant, product), 2);
+                    var openingTotalCost = Math.Round(openingStock * openingUnitCost, 2);
+                    Guid? openingBatchId = null;
+
+                    if (_stockBatchRepository != null)
+                    {
+                        var batch = await StockBatchHelper.CreateBatchAsync(
+                            _stockBatchRepository,
+                            tenantId,
+                            product.Id,
+                            newVariant.Id,
+                            openingStock,
+                            openingUnitCost,
+                            StockBatchSourceType.OpeningStock,
+                            $"OPEN-{newVariant.SKU}",
+                            now,
+                            notes: $"Opening stock for variant {newVariant.Name} ({newVariant.SKU})",
+                            createdBy: createdBy ?? "System");
+                        openingBatchId = batch.Id;
+                    }
+
                     await _transactionRepository.AddAsync(new InventoryTransaction
                     {
                         Id = Guid.NewGuid(),
-                        TenantId = product.TenantId ?? _currentTenant?.TenantId,
+                        TenantId = tenantId,
                         ProductId = product.Id,
                         ProductVariantId = newVariant.Id,
                         VariantName = newVariant.Name,
@@ -699,6 +731,9 @@ public class ProductVariantService : IProductVariantService
                         Quantity = openingStock,
                         PreviousQuantity = 0,
                         NewQuantity = openingStock,
+                        UnitCost = openingUnitCost,
+                        TotalCost = openingTotalCost,
+                        StockBatchId = openingBatchId,
                         ReferenceType = "OpeningStock",
                         Notes = $"Opening stock for variant {newVariant.Name} ({newVariant.SKU})",
                         CreatedAt = now,
@@ -782,10 +817,32 @@ public class ProductVariantService : IProductVariantService
 
         if (openingStock > 0)
         {
+            var tenantId = product.TenantId ?? _currentTenant?.TenantId;
+            var openingUnitCost = Math.Round(StockBatchHelper.GetDefaultVariantCost(variant, product), 2);
+            var openingTotalCost = Math.Round(openingStock * openingUnitCost, 2);
+            Guid? openingBatchId = null;
+
+            if (_stockBatchRepository != null)
+            {
+                var batch = await StockBatchHelper.CreateBatchAsync(
+                    _stockBatchRepository,
+                    tenantId,
+                    product.Id,
+                    variant.Id,
+                    openingStock,
+                    openingUnitCost,
+                    StockBatchSourceType.OpeningStock,
+                    $"OPEN-{variant.SKU}",
+                    now,
+                    notes: $"Opening stock for variant {variant.Name} ({variant.SKU})",
+                    createdBy: "System");
+                openingBatchId = batch.Id;
+            }
+
             await _transactionRepository.AddAsync(new InventoryTransaction
             {
                 Id = Guid.NewGuid(),
-                TenantId = product.TenantId ?? _currentTenant?.TenantId,
+                TenantId = tenantId,
                 ProductId = product.Id,
                 ProductVariantId = variant.Id,
                 VariantName = variant.Name,
@@ -794,6 +851,9 @@ public class ProductVariantService : IProductVariantService
                 Quantity = openingStock,
                 PreviousQuantity = 0,
                 NewQuantity = openingStock,
+                UnitCost = openingUnitCost,
+                TotalCost = openingTotalCost,
+                StockBatchId = openingBatchId,
                 ReferenceType = "OpeningStock",
                 Notes = $"Opening stock for variant {variant.Name} ({variant.SKU})",
                 CreatedAt = now,
@@ -838,7 +898,14 @@ public class ProductVariantService : IProductVariantService
         existing.CombinationKey = combinationKey;
         existing.Price = item.Price;
         existing.Cost = item.Cost;
-        existing.PurchasePrice = item.PurchasePrice ?? item.Cost;
+        if (item.PurchasePrice.HasValue)
+        {
+            existing.PurchasePrice = item.PurchasePrice.Value;
+        }
+        else if (existing.PurchasePrice <= 0)
+        {
+            existing.PurchasePrice = item.Cost;
+        }
         existing.MinimumStockLevel = item.MinimumStockLevel;
         existing.MaximumStockLevel = item.MaximumStockLevel;
         existing.ReorderLevel = item.ReorderLevel;

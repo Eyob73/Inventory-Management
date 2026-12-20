@@ -19,6 +19,9 @@ public class PurchaseItem : IMultiTenant
     public string? VariantAttributesJson { get; set; }
 
     public int Quantity { get; set; }
+    public int ReturnedQuantity { get; set; }
     public decimal UnitCost { get; set; }
     public decimal TotalCost { get; set; }
+
+    public StockBatch? StockBatch { get; set; }
 }

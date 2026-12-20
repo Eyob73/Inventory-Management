@@ -17,4 +17,17 @@ public class CreateSaleDto
 
     public Guid? PaymentVerificationId { get; set; }
     public bool VerificationSkipped { get; set; }
+    public string? IdempotencyKey { get; set; }
+}
+
+public class SaleReturnLineDto
+{
+    public Guid SaleItemId { get; set; }
+    public int Quantity { get; set; }
+}
+
+public class SaleReturnRequestDto
+{
+    public string? Notes { get; set; }
+    public List<SaleReturnLineDto> Items { get; set; } = [];
 }
