@@ -8,6 +8,11 @@ public class SaleConfiguration : IEntityTypeConfiguration<Sale>
 {
     public void Configure(EntityTypeBuilder<Sale> builder)
     {
+        builder.ToTable(t =>
+        {
+            t.HasCheckConstraint("CK_Sales_ReturnedAmount_NonNegative", "\"ReturnedAmount\" >= 0");
+        });
+
         builder.HasKey(s => s.Id);
 
         builder.Property(s => s.SaleNumber)
@@ -32,6 +37,19 @@ public class SaleConfiguration : IEntityTypeConfiguration<Sale>
 
         builder.Property(s => s.TotalAmount)
             .HasColumnType("numeric(18,2)");
+
+        builder.Property(s => s.ReturnedAmount)
+            .HasColumnType("numeric(18,2)")
+            .HasDefaultValue(0m);
+
+        builder.Property(s => s.IdempotencyKey)
+            .HasMaxLength(128);
+
+        builder.HasIndex(s => new { s.TenantId, s.IdempotencyKey })
+            .IsUnique()
+            .HasFilter("\"TenantId\" IS NOT NULL AND \"IdempotencyKey\" IS NOT NULL");
+
+        builder.HasIndex(s => s.TenantId);
 
         builder.Property(s => s.TotalBottleDeposit)
             .HasColumnType("numeric(18,2)");

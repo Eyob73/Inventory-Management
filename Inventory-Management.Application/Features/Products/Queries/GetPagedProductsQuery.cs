@@ -19,19 +19,22 @@ public class GetPagedProductsQueryHandler : IRequestHandler<GetPagedProductsQuer
     private readonly IGenericRepository<ProductVariant>? _variantRepository;
     private readonly IGenericRepository<Tenant>? _tenantRepository;
     private readonly ICurrentTenant? _currentTenant;
+    private readonly IGenericRepository<StockBatch>? _stockBatchRepository;
 
     public GetPagedProductsQueryHandler(
         IGenericRepository<Product> productRepository,
         IGenericRepository<PurchaseItem>? purchaseItemRepository = null,
         IGenericRepository<ProductVariant>? variantRepository = null,
         IGenericRepository<Tenant>? tenantRepository = null,
-        ICurrentTenant? currentTenant = null)
+        ICurrentTenant? currentTenant = null,
+        IGenericRepository<StockBatch>? stockBatchRepository = null)
     {
         _productRepository = productRepository;
         _purchaseItemRepository = purchaseItemRepository;
         _variantRepository = variantRepository;
         _tenantRepository = tenantRepository;
         _currentTenant = currentTenant;
+        _stockBatchRepository = stockBatchRepository;
     }
 
     public async Task<PagedResponse<ProductDto>> Handle(GetPagedProductsQuery query, CancellationToken cancellationToken)
@@ -113,7 +116,7 @@ public class GetPagedProductsQueryHandler : IRequestHandler<GetPagedProductsQuer
             ? await _variantRepository.Query()
                 .AsNoTracking()
                 .Where(v => v.Product != null && !v.Product.IsDeleted && v.Product.HasVariants)
-                .Select(v => new { v.Id, v.ProductId, v.Cost, v.Price, v.StockQuantity, v.MinimumStockLevel, v.ReorderLevel })
+                .Select(v => new { v.Id, v.ProductId, v.Cost, v.PurchasePrice, v.Price, v.StockQuantity, v.MinimumStockLevel, v.ReorderLevel })
                 .ToListAsync(cancellationToken)
             : [];
 
@@ -132,20 +135,25 @@ public class GetPagedProductsQueryHandler : IRequestHandler<GetPagedProductsQuer
         decimal totalInventoryValue;
         if (query.IncludeCost)
         {
+            var batchLookup = await InventoryValuationHelper.GetStockBatchTotalsAsync(_stockBatchRepository, cancellationToken);
             var purchaseUnitCosts = await InventoryValuationHelper.GetPurchaseUnitCostsAsync(_purchaseItemRepository, cancellationToken);
             var variantPurchaseCosts = await InventoryValuationHelper.GetVariantPurchaseUnitCostsAsync(_purchaseItemRepository, cancellationToken);
 
             var simpleValue = InventoryValuationHelper.CalculateCostInventoryValue(
                 simpleStockSnapshot.Select(p => (p.Id, p.Cost, p.QuantityInStock)),
-                purchaseUnitCosts);
+                purchaseUnitCosts,
+                batchLookup);
 
             var variantsValue = 0m;
             foreach (var v in variantSnapshot)
             {
-                var unitCost = variantPurchaseCosts.TryGetValue(v.Id, out var vpc)
+                var fallbackCost = variantPurchaseCosts.TryGetValue(v.Id, out var vpc)
                     ? vpc
-                    : v.Cost;
-                variantsValue += InventoryValuationHelper.CalculateRowInventoryValue(v.StockQuantity, unitCost);
+                    : (v.Cost > 0 ? v.Cost : v.PurchasePrice);
+                InventoryValuationHelper.BatchTotals? bt = null;
+                batchLookup.Variants.TryGetValue(v.Id, out bt);
+                var (_, value) = InventoryValuationHelper.ResolveRowValuation(v.StockQuantity, fallbackCost, bt);
+                variantsValue += value;
             }
 
             totalInventoryValue = Math.Round(simpleValue + variantsValue, 2);

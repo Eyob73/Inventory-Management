@@ -50,7 +50,11 @@ public class SalesController : ControllerBase
                 }
             }
 
-            var created = await _saleService.CreateSaleAsync(dto, userId, cashierName);
+            if (string.IsNullOrWhiteSpace(dto.IdempotencyKey))
+                dto.IdempotencyKey = Request.Headers["Idempotency-Key"].FirstOrDefault();
+
+            var includeCost = User.IsInRole("Admin") || User.IsInRole("Manager");
+            var created = await _saleService.CreateSaleAsync(dto, userId, cashierName, includeCost);
             return CreatedAtAction(nameof(GetById), new { id = created.Id }, created);
         }
         catch (InvalidOperationException ex)
@@ -85,12 +89,44 @@ public class SalesController : ControllerBase
     {
         try
         {
-            var sale = await _saleService.GetByIdAsync(id);
+            var includeCost = User.IsInRole("Admin") || User.IsInRole("Manager");
+            var sale = await _saleService.GetByIdAsync(id, includeCost);
             return Ok(sale);
         }
         catch (KeyNotFoundException ex)
         {
             return NotFound(new { detail = ex.Message });
+        }
+    }
+
+    [HttpPost("{id:guid}/return")]
+    [Authorize(Roles = "Admin,Manager")]
+    [EndpointSummary("Process a partial or full sales return")]
+    [EndpointDescription("Restores returned item quantities to their original cost batches and updates net revenue/COGS.")]
+    [ProducesResponseType(typeof(SaleDto), StatusCodes.Status200OK)]
+    [ProducesResponseType(StatusCodes.Status400BadRequest)]
+    [ProducesResponseType(StatusCodes.Status404NotFound)]
+    public async Task<ActionResult<SaleDto>> ReturnItems(Guid id, [FromBody] SaleReturnRequestDto dto)
+    {
+        try
+        {
+            var userId = User.FindFirstValue(ClaimTypes.NameIdentifier);
+            var role = User.IsInRole("Admin") ? "Admin" : "Manager";
+
+            var updated = await _saleService.ReturnItemsAsync(id, dto, userId, role);
+            return Ok(updated);
+        }
+        catch (ArgumentException ex)
+        {
+            return BadRequest(new { detail = ex.Message });
+        }
+        catch (KeyNotFoundException ex)
+        {
+            return NotFound(new { detail = ex.Message });
+        }
+        catch (InvalidOperationException ex)
+        {
+            return BadRequest(new { detail = ex.Message });
         }
     }
 

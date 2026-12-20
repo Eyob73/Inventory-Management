@@ -49,6 +49,35 @@ public class InventoryController : ControllerBase
         }
     }
 
+    [HttpGet("batches")]
+    [EndpointSummary("Retrieve stock cost batches")]
+    [ProducesResponseType(typeof(PagedResponse<StockBatchDto>), StatusCodes.Status200OK)]
+    public async Task<ActionResult<PagedResponse<StockBatchDto>>> GetBatches(
+        [FromQuery] StockBatchFilterDto filter)
+    {
+        var result = await _inventoryService.GetBatchesAsync(filter);
+        return Ok(result);
+    }
+
+    [HttpGet("products/{productId:guid}/batches")]
+    [EndpointSummary("Retrieve stock cost batches and summary for a product")]
+    [ProducesResponseType(typeof(ProductStockBatchesSummaryDto), StatusCodes.Status200OK)]
+    public async Task<ActionResult<ProductStockBatchesSummaryDto>> GetProductBatches(
+        Guid productId,
+        [FromQuery] Guid? productVariantId = null,
+        [FromQuery] bool includeDepleted = false)
+    {
+        try
+        {
+            var result = await _inventoryService.GetProductBatchesAsync(productId, productVariantId, includeDepleted);
+            return Ok(result);
+        }
+        catch (KeyNotFoundException ex)
+        {
+            return NotFound(ex.Message);
+        }
+    }
+
     [HttpPost("adjustments")]
     [EndpointSummary("Create a stock adjustment")]
     [ProducesResponseType(typeof(ProductStockDto), StatusCodes.Status200OK)]
@@ -57,7 +86,20 @@ public class InventoryController : ControllerBase
         try
         {
             var userId = User.FindFirstValue(ClaimTypes.NameIdentifier);
-            await _inventoryService.AdjustStockAsync(dto.ProductId, dto.ProductVariantId, dto.Quantity, dto.Notes, userId);
+            var idempotencyKey = !string.IsNullOrWhiteSpace(dto.IdempotencyKey)
+                ? dto.IdempotencyKey
+                : Request.Headers["Idempotency-Key"].FirstOrDefault();
+
+            await _inventoryService.AdjustStockAsync(
+                dto.ProductId,
+                dto.ProductVariantId,
+                dto.Quantity,
+                dto.Notes,
+                userId,
+                dto.UnitCost,
+                dto.StockBatchId,
+                dto.BatchNumber,
+                idempotencyKey);
             var stock = await _inventoryService.GetProductStockAsync(dto.ProductId);
             return Ok(stock);
         }

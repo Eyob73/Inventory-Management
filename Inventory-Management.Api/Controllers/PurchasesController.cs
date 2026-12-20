@@ -56,6 +56,9 @@ public class PurchasesController : ControllerBase
     {
         try
         {
+            if (string.IsNullOrWhiteSpace(dto.IdempotencyKey))
+                dto.IdempotencyKey = Request.Headers["Idempotency-Key"].FirstOrDefault();
+
             var created = await _purchaseService.AddAsync(dto, CurrentUserId());
             return CreatedAtAction(nameof(GetById), new { id = created.Id }, created);
         }
@@ -111,6 +114,31 @@ public class PurchasesController : ControllerBase
         {
             var completed = await _purchaseService.CompleteAsync(id, CurrentUserId());
             return Ok(completed);
+        }
+        catch (InvalidOperationException ex)
+        {
+            return BadRequest(ex.Message);
+        }
+        catch (KeyNotFoundException ex)
+        {
+            return NotFound(ex.Message);
+        }
+    }
+
+    [HttpPost("{id:guid}/return")]
+    [EndpointSummary("Return items from a completed purchase")]
+    [ProducesResponseType(typeof(PurchaseDto), StatusCodes.Status200OK)]
+    [ProducesResponseType(StatusCodes.Status400BadRequest)]
+    public async Task<ActionResult<PurchaseDto>> ReturnItems(Guid id, [FromBody] PurchaseReturnRequestDto dto)
+    {
+        try
+        {
+            var updated = await _purchaseService.ReturnItemsAsync(id, dto, CurrentUserId());
+            return Ok(updated);
+        }
+        catch (ArgumentException ex)
+        {
+            return BadRequest(ex.Message);
         }
         catch (InvalidOperationException ex)
         {

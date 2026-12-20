@@ -39,6 +39,8 @@ public class AppDbContext : IdentityDbContext<AppUser>
     public DbSet<SaleItem> SaleItems { get; set; }
     public DbSet<Supplier> Suppliers { get; set; }
     public DbSet<InventoryTransaction> InventoryTransactions { get; set; }
+    public DbSet<StockBatch> StockBatches { get; set; }
+    public DbSet<StockBatchAllocation> StockBatchAllocations { get; set; }
     public DbSet<RefreshToken> RefreshTokens { get; set; }
     public DbSet<Notification> Notifications { get; set; }
     public DbSet<PushSubscription> PushSubscriptions { get; set; }

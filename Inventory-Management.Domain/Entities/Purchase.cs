@@ -13,6 +13,7 @@ public class Purchase : IMultiTenant
     public string Status { get; set; } = PurchaseStatus.Draft;
     public string? Notes { get; set; }
     public string? CreatedBy { get; set; }
+    public string? IdempotencyKey { get; set; }
     public DateTime CreatedAt { get; set; } = DateTime.UtcNow;
     public DateTime? UpdatedAt { get; set; }
 

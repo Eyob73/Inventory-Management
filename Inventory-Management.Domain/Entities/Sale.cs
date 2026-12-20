@@ -21,6 +21,7 @@ public class Sale : IMultiTenant
     public decimal DiscountAmount { get; set; }
     public decimal TaxAmount { get; set; }
     public decimal TotalAmount { get; set; }
+    public decimal ReturnedAmount { get; set; }
     public decimal TotalBottleDeposit { get; set; }
     public decimal AdditionalBottleDeposit { get; set; }
 
@@ -29,6 +30,7 @@ public class Sale : IMultiTenant
     public decimal ChangeAmount { get; set; }
     public string? Notes { get; set; }
     public string Status { get; set; } = "Completed";
+    public string? IdempotencyKey { get; set; }
     public Guid? PaymentVerificationId { get; set; }
     public PaymentVerification? PaymentVerification { get; set; }
     public bool IsPaymentVerified { get; set; }

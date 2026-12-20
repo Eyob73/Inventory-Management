@@ -22,6 +22,7 @@ public class CreateProductCommandHandler : IRequestHandler<CreateProductCommand,
     private readonly IGenericRepository<Supplier>? _supplierRepository;
     private readonly IGenericRepository<ProductVariant>? _variantRepository;
     private readonly IGenericRepository<InventoryTransaction>? _transactionRepository;
+    private readonly IGenericRepository<StockBatch>? _stockBatchRepository;
     private readonly IProductVariantService? _productVariantService;
     private readonly IUnitOfWork _unitOfWork;
     private readonly IFileStorageService _fileStorageService;
@@ -41,7 +42,8 @@ public class CreateProductCommandHandler : IRequestHandler<CreateProductCommand,
         ICurrentTenant? currentTenant = null,
         IProductVariantService? productVariantService = null,
         IGenericRepository<ProductVariant>? variantRepository = null,
-        IGenericRepository<InventoryTransaction>? transactionRepository = null)
+        IGenericRepository<InventoryTransaction>? transactionRepository = null,
+        IGenericRepository<StockBatch>? stockBatchRepository = null)
     {
         _productRepository = productRepository;
         _bottleTypeRepository = bottleTypeRepository;
@@ -55,6 +57,7 @@ public class CreateProductCommandHandler : IRequestHandler<CreateProductCommand,
         _productVariantService = productVariantService;
         _variantRepository = variantRepository;
         _transactionRepository = transactionRepository;
+        _stockBatchRepository = stockBatchRepository;
     }
 
     public async Task<ProductDto> Handle(CreateProductCommand command, CancellationToken cancellationToken)
@@ -169,22 +172,50 @@ public class CreateProductCommandHandler : IRequestHandler<CreateProductCommand,
         {
             await _productRepository.AddAsync(product);
 
-            if (!hasVariants && openingStock > 0 && _transactionRepository != null)
+            if (!hasVariants && openingStock > 0)
             {
-                await _transactionRepository.AddAsync(new InventoryTransaction
+                Guid? openingBatchId = null;
+                var openingUnitCost = Math.Round(product.Cost, 2);
+                var openingTotalCost = Math.Round(openingStock * openingUnitCost, 2);
+                var tenantId = product.TenantId ?? _currentTenant?.TenantId;
+
+                if (_stockBatchRepository != null)
                 {
-                    Id = Guid.NewGuid(),
-                    TenantId = product.TenantId ?? _currentTenant?.TenantId,
-                    ProductId = product.Id,
-                    Type = InventoryTransactionType.Adjustment,
-                    Quantity = openingStock,
-                    PreviousQuantity = 0,
-                    NewQuantity = openingStock,
-                    ReferenceType = "OpeningStock",
-                    Notes = $"Opening stock for {product.Name} ({product.SKU})",
-                    CreatedAt = now,
-                    CreatedBy = "System"
-                });
+                    var batch = await Inventory_Management.Application.Services.StockBatchHelper.CreateBatchAsync(
+                        _stockBatchRepository,
+                        tenantId,
+                        product.Id,
+                        null,
+                        openingStock,
+                        openingUnitCost,
+                        StockBatchSourceType.OpeningStock,
+                        $"OPEN-{product.SKU}",
+                        now,
+                        notes: $"Opening stock for {product.Name} ({product.SKU})",
+                        createdBy: "System");
+                    openingBatchId = batch.Id;
+                }
+
+                if (_transactionRepository != null)
+                {
+                    await _transactionRepository.AddAsync(new InventoryTransaction
+                    {
+                        Id = Guid.NewGuid(),
+                        TenantId = tenantId,
+                        ProductId = product.Id,
+                        Type = InventoryTransactionType.Adjustment,
+                        Quantity = openingStock,
+                        PreviousQuantity = 0,
+                        NewQuantity = openingStock,
+                        UnitCost = openingUnitCost,
+                        TotalCost = openingTotalCost,
+                        StockBatchId = openingBatchId,
+                        ReferenceType = "OpeningStock",
+                        Notes = $"Opening stock for {product.Name} ({product.SKU})",
+                        CreatedAt = now,
+                        CreatedBy = "System"
+                    });
+                }
             }
 
             await _unitOfWork.SaveChangesAsync(cancellationToken);

@@ -8,7 +8,6 @@ using Inventory_Management.Application.Interfaces.Services;
 using Inventory_Management.Domain.Entities;
 using Inventory_Management.Domain.Enums;
 using Microsoft.EntityFrameworkCore;
-using Microsoft.Extensions.DependencyInjection;
 
 namespace Inventory_Management.Application.Services;
 
@@ -25,6 +24,9 @@ public class SaleService : ISaleService
     private readonly IBackgroundTaskQueue _taskQueue;
     private readonly ICurrentTenant _currentTenant;
     private readonly MediatR.IMediator _mediator;
+    private readonly IGenericRepository<StockBatch>? _stockBatchRepository;
+    private readonly IGenericRepository<StockBatchAllocation>? _stockBatchAllocationRepository;
+    private readonly IGenericRepository<InventoryTransaction>? _transactionRepository;
 
     public SaleService(
         ISaleRepository saleRepository,
@@ -37,7 +39,10 @@ public class SaleService : ISaleService
         IBackgroundTaskQueue taskQueue,
         ICurrentTenant currentTenant,
         MediatR.IMediator mediator,
-        IGenericRepository<ProductVariant>? variantRepository = null)
+        IGenericRepository<ProductVariant>? variantRepository = null,
+        IGenericRepository<StockBatch>? stockBatchRepository = null,
+        IGenericRepository<StockBatchAllocation>? stockBatchAllocationRepository = null,
+        IGenericRepository<InventoryTransaction>? transactionRepository = null)
     {
         _saleRepository = saleRepository;
         _productRepository = productRepository;
@@ -50,9 +55,15 @@ public class SaleService : ISaleService
         _currentTenant = currentTenant;
         _mediator = mediator;
         _variantRepository = variantRepository;
+        _stockBatchRepository = stockBatchRepository;
+        _stockBatchAllocationRepository = stockBatchAllocationRepository;
+        _transactionRepository = transactionRepository;
     }
 
-    public async Task<SaleDto> CreateSaleAsync(CreateSaleDto dto, string? userId, string? cashierName)
+    public Task<SaleDto> CreateSaleAsync(CreateSaleDto dto, string? userId, string? cashierName)
+        => CreateSaleAsync(dto, userId, cashierName, includeCost: false);
+
+    public async Task<SaleDto> CreateSaleAsync(CreateSaleDto dto, string? userId, string? cashierName, bool includeCost)
     {
         if (dto.Items == null || dto.Items.Count == 0)
             throw new InvalidOperationException("A sale cannot be completed with an empty cart.");
@@ -63,6 +74,23 @@ public class SaleService : ISaleService
                 throw new InvalidOperationException($"Invalid item quantity: {item.Quantity}. Quantity must be greater than zero.");
             if (item.UnitPrice < 0)
                 throw new InvalidOperationException($"Invalid unit price: {item.UnitPrice}. Price cannot be negative.");
+        }
+
+        var idempotencyKey = NormalizeIdempotencyKey(dto.IdempotencyKey);
+        if (idempotencyKey != null)
+        {
+            var existing = await _saleRepository.Query()
+                .AsNoTracking()
+                .Include(s => s.SaleItems)
+                    .ThenInclude(si => si.ProductVariant)
+                        .ThenInclude(v => v!.VariantAttributeValues.Where(l => !l.IsDeleted))
+                            .ThenInclude(l => l.VariantAttributeValue!)
+                                .ThenInclude(val => val.VariantAttribute)
+                .Include(s => s.PaymentVerification)
+                    .ThenInclude(pv => pv!.PaymentDestination)
+                .FirstOrDefaultAsync(s => s.IdempotencyKey == idempotencyKey);
+            if (existing != null)
+                return MapToDto(existing, includeCost);
         }
 
         Sale? created = null;
@@ -146,9 +174,11 @@ public class SaleService : ISaleService
                     customerName = customer.Name;
             }
 
+            var tenantId = _currentTenant?.TenantId;
             var sale = new Sale
             {
                 Id = Guid.NewGuid(),
+                TenantId = tenantId,
                 SaleNumber = await _saleRepository.GenerateUniqueSaleNumberAsync(),
                 SaleDate = DateTime.UtcNow,
                 CustomerId = dto.CustomerId,
@@ -160,6 +190,7 @@ public class SaleService : ISaleService
                     : (string.IsNullOrWhiteSpace(dto.PaymentMethod) ? "Cash" : dto.PaymentMethod),
                 Notes = dto.Notes,
                 Status = "Completed",
+                IdempotencyKey = idempotencyKey,
                 CreatedAt = DateTime.UtcNow
             };
 
@@ -176,28 +207,56 @@ public class SaleService : ISaleService
                 decimal lineDiscount = Math.Max(0m, itemDto.DiscountAmount);
                 decimal lineTotal = Math.Max(0m, lineSubtotal - lineDiscount);
 
-                if (variant != null)
+                var saleItemId = Guid.NewGuid();
+                var fallbackCost = variant != null
+                    ? StockBatchHelper.GetDefaultVariantCost(variant, product)
+                    : product.Cost;
+
+                decimal snapshotUnitCost = Math.Round(Math.Max(0m, fallbackCost), 2);
+                decimal snapshotTotalCost = Math.Round(itemDto.Quantity * snapshotUnitCost, 2);
+                Guid? singleBatchId = null;
+                List<StockBatchAllocation>? allocations = null;
+
+                if (_stockBatchRepository != null && _stockBatchAllocationRepository != null)
                 {
-                    await _inventoryService.DecreaseStockAsync(
+                    var consumed = await StockBatchHelper.ConsumeBatchesFifoAsync(
+                        _stockBatchRepository,
+                        _stockBatchAllocationRepository,
+                        tenantId ?? product.TenantId,
                         product.Id,
-                        variant.Id,
+                        variant?.Id,
                         itemDto.Quantity,
-                        InventoryTransactionType.Sale,
-                        sale.Id,
-                        "Sale",
-                        $"Sale {sale.SaleNumber} ({variant.Name})",
-                        userId);
+                        fallbackCost,
+                        StockBatchAllocationType.Sale,
+                        saleItemId: saleItemId);
+
+                    snapshotUnitCost = consumed.UnitCost;
+                    snapshotTotalCost = consumed.TotalCost;
+                    singleBatchId = consumed.SingleBatchId;
+                    allocations = consumed.Allocations;
                 }
-                else
+
+                var txNotes = variant != null
+                    ? $"Sale {sale.SaleNumber} ({variant.Name})"
+                    : $"Sale {sale.SaleNumber}";
+
+                var txId = await _inventoryService.ApplyStockChangeAsync(
+                    product.Id,
+                    variant?.Id,
+                    -itemDto.Quantity,
+                    InventoryTransactionType.Sale,
+                    sale.Id,
+                    "Sale",
+                    txNotes,
+                    userId,
+                    unitCost: snapshotUnitCost,
+                    totalCost: snapshotTotalCost,
+                    stockBatchId: singleBatchId);
+
+                if (allocations != null && txId != Guid.Empty)
                 {
-                    await _inventoryService.DecreaseStockAsync(
-                        product.Id,
-                        itemDto.Quantity,
-                        InventoryTransactionType.Sale,
-                        sale.Id,
-                        "Sale",
-                        $"Sale {sale.SaleNumber}",
-                        userId);
+                    foreach (var alloc in allocations)
+                        alloc.InventoryTransactionId = txId;
                 }
 
                 subtotal += lineSubtotal;
@@ -211,7 +270,8 @@ public class SaleService : ISaleService
 
                 sale.SaleItems.Add(new SaleItem
                 {
-                    Id = Guid.NewGuid(),
+                    Id = saleItemId,
+                    TenantId = tenantId ?? product.TenantId,
                     SaleId = sale.Id,
                     ProductId = product.Id,
                     ProductVariantId = variant?.Id,
@@ -220,10 +280,14 @@ public class SaleService : ISaleService
                     VariantAttributesJson = attrsJson,
                     SKU = variant?.SKU ?? product.SKU,
                     Quantity = itemDto.Quantity,
+                    ReturnedQuantity = 0,
                     UnitPrice = itemDto.UnitPrice,
                     DiscountAmount = lineDiscount,
                     Subtotal = lineSubtotal,
                     TotalPrice = lineTotal,
+                    UnitCost = snapshotUnitCost,
+                    TotalCost = snapshotTotalCost,
+                    ReturnedTotalCost = 0m,
                     IsBottleExchange = itemDto.IsBottleExchange,
                     BottleDepositAmount = itemDto.BottleDepositAmount
                 });
@@ -268,7 +332,7 @@ public class SaleService : ISaleService
                 var bank = verification.PaymentDestination?.BankName ?? verification.PaymentDestination?.Name ?? verification.BankCode ?? verification.Provider;
                 if (!string.IsNullOrWhiteSpace(bank))
                 {
-                    if (bank.Equals("Telebirr", StringComparison.OrdinalIgnoreCase) || 
+                    if (bank.Equals("Telebirr", StringComparison.OrdinalIgnoreCase) ||
                         string.Equals(verification.BankCode, "telebirr", StringComparison.OrdinalIgnoreCase) ||
                         string.Equals(verification.Provider, "telebirr", StringComparison.OrdinalIgnoreCase))
                     {
@@ -297,7 +361,6 @@ public class SaleService : ISaleService
             await _unitOfWork.SaveChangesAsync();
             created = sale;
 
-            // Process bottle tracking
             var bottleCmd = new Inventory_Management.Application.Features.Sales.Commands.ProcessSaleBottlesCommand
             {
                 SaleId = sale.Id,
@@ -372,34 +435,173 @@ public class SaleService : ISaleService
             }
         }
 
-        return MapToDto(created!);
+        return MapToDto(created!, includeCost);
     }
 
     public async Task<PagedResponse<SaleDto>> GetPagedSalesAsync(SaleFilterDto filter, string? currentUserId, string? currentRole)
     {
+        var includeCost = IsPrivilegedRole(currentRole);
         var pagedSales = await _saleRepository.GetPagedSalesAsync(filter, currentUserId, currentRole);
         return new PagedResponse<SaleDto>
         {
-            Items = pagedSales.Items.Select(MapToDto).ToList(),
+            Items = pagedSales.Items.Select(s => MapToDto(s, includeCost)).ToList(),
             TotalCount = pagedSales.TotalCount,
             Page = pagedSales.Page,
             PageSize = pagedSales.PageSize
         };
     }
 
-    public async Task<SaleDto> GetByIdAsync(Guid id)
+    public Task<SaleDto> GetByIdAsync(Guid id) => GetByIdAsync(id, includeCost: false);
+
+    public async Task<SaleDto> GetByIdAsync(Guid id, bool includeCost)
     {
         var sale = await _saleRepository.GetWithItemsByIdAsync(id)
             ?? throw new KeyNotFoundException($"Sale transaction with ID '{id}' was not found.");
 
-        return MapToDto(sale);
+        return MapToDto(sale, includeCost);
+    }
+
+    public async Task<SaleDto> ReturnItemsAsync(Guid id, SaleReturnRequestDto dto, string? currentUserId, string? currentRole)
+    {
+        if (!IsPrivilegedRole(currentRole))
+            throw new UnauthorizedAccessException("Only Administrators and Managers can process sales returns.");
+
+        if (dto.Items == null || dto.Items.Count == 0)
+            throw new ArgumentException("Please specify at least one item to return.");
+
+        if (dto.Items.Any(i => i.Quantity <= 0))
+            throw new ArgumentException("Return quantity must be greater than zero.");
+
+        if (dto.Items.Select(i => i.SaleItemId).Distinct().Count() != dto.Items.Count)
+            throw new ArgumentException("Duplicate sale items are not allowed in a single return request.");
+
+        string saleNumber = string.Empty;
+        decimal returnedRevenueTotal = 0m;
+
+        await _unitOfWork.ExecuteInTransactionAsync(async () =>
+        {
+            var sale = await _saleRepository.Query()
+                .Include(s => s.SaleItems)
+                    .ThenInclude(si => si.Product)
+                .Include(s => s.SaleItems)
+                    .ThenInclude(si => si.ProductVariant)
+                .FirstOrDefaultAsync(s => s.Id == id)
+                ?? throw new KeyNotFoundException($"Sale transaction with ID '{id}' was not found.");
+
+            if (!sale.Status.Equals("Completed", StringComparison.OrdinalIgnoreCase))
+                throw new InvalidOperationException("Only completed sales can have items returned.");
+
+            var reasonSuffix = string.IsNullOrWhiteSpace(dto.Notes) ? string.Empty : $" - {dto.Notes.Trim()}";
+
+            foreach (var req in dto.Items)
+            {
+                var item = sale.SaleItems.FirstOrDefault(si => si.Id == req.SaleItemId)
+                    ?? throw new KeyNotFoundException($"Sale item with ID '{req.SaleItemId}' was not found on sale '{sale.SaleNumber}'.");
+
+                var returnableQty = item.Quantity - item.ReturnedQuantity;
+                if (req.Quantity > returnableQty)
+                {
+                    throw new InvalidOperationException(
+                        $"Cannot return {req.Quantity} unit(s) of '{item.ProductName}'. Maximum returnable: {returnableQty}.");
+                }
+
+                var newReturnedQty = item.ReturnedQuantity + req.Quantity;
+                var prevReturnedRev = item.ReturnedQuantity == 0
+                    ? 0m
+                    : Math.Round(item.TotalPrice * item.ReturnedQuantity / item.Quantity, 2);
+                var nextReturnedRev = newReturnedQty == item.Quantity
+                    ? item.TotalPrice
+                    : Math.Round(item.TotalPrice * newReturnedQty / item.Quantity, 2);
+                var lineReturnedRev = Math.Max(0m, nextReturnedRev - prevReturnedRev);
+
+                var notes = item.ProductVariantId.HasValue
+                    ? $"Return of sale {sale.SaleNumber} ({item.VariantName ?? item.SKU}){reasonSuffix}"
+                    : $"Return of sale {sale.SaleNumber}{reasonSuffix}";
+
+                var txId = await _inventoryService.ApplyStockChangeAsync(
+                    item.ProductId,
+                    item.ProductVariantId,
+                    req.Quantity,
+                    InventoryTransactionType.SaleReturn,
+                    sale.Id,
+                    "SaleReturn",
+                    notes,
+                    currentUserId);
+
+                var fallbackCost = item.ProductVariant != null
+                    ? StockBatchHelper.GetDefaultVariantCost(item.ProductVariant, item.Product)
+                    : (item.Product?.Cost ?? 0m);
+
+                decimal restoredCost = Math.Round(req.Quantity * (item.UnitCost ?? fallbackCost), 2);
+                Guid? singleBatchId = null;
+
+                if (_stockBatchRepository != null && _stockBatchAllocationRepository != null)
+                {
+                    var restored = await StockBatchHelper.RestoreSaleItemBatchesAsync(
+                        _stockBatchRepository,
+                        _stockBatchAllocationRepository,
+                        item,
+                        req.Quantity,
+                        fallbackCost,
+                        sale.Id,
+                        sale.SaleNumber,
+                        txId != Guid.Empty ? txId : null,
+                        currentUserId);
+
+                    restoredCost = restored.TotalRestoredCost;
+                    singleBatchId = restored.SingleBatchId;
+                }
+
+                if (_transactionRepository != null && txId != Guid.Empty)
+                {
+                    var tx = await _transactionRepository.GetByIdAsync(txId);
+                    if (tx != null)
+                    {
+                        tx.UnitCost = Math.Round(restoredCost / req.Quantity, 2);
+                        tx.TotalCost = restoredCost;
+                        tx.StockBatchId = singleBatchId;
+                    }
+                }
+
+                item.ReturnedQuantity = newReturnedQty;
+                item.ReturnedTotalCost = Math.Round(item.ReturnedTotalCost + restoredCost, 2);
+                sale.ReturnedAmount = Math.Round(Math.Min(sale.TotalAmount, sale.ReturnedAmount + lineReturnedRev), 2);
+                returnedRevenueTotal += lineReturnedRev;
+            }
+
+            if (sale.SaleItems.All(si => si.ReturnedQuantity >= si.Quantity))
+            {
+                sale.Status = "Cancelled";
+                sale.ReturnedAmount = sale.TotalAmount;
+            }
+
+            await _saleRepository.UpdateAsync(sale);
+            await _unitOfWork.SaveChangesAsync();
+            saleNumber = sale.SaleNumber;
+        });
+
+        await NotificationDispatchHelper.TryQueueRolesNotificationAsync(
+            _taskQueue,
+            _notificationService,
+            _currentTenant?.TenantId,
+            new[] { "Admin", "Manager" },
+            new NotificationDto
+            {
+                Title = "Sale Return Processed",
+                Message = $"Returned items worth {returnedRevenueTotal:N2} ETB from sale {saleNumber} and restored stock.",
+                Type = "warning",
+                Icon = "assignment_return",
+                RelatedEntityId = id,
+                RelatedEntityType = "Sale",
+                Link = $"/sales-history/{id}"
+            });
+
+        return await GetByIdAsync(id, includeCost: true);
     }
 
     public async Task CancelSaleAsync(Guid id, string? currentUserId, string? currentRole)
     {
-        if (string.IsNullOrEmpty(currentRole) ||
-            (!currentRole.Equals("Admin", StringComparison.OrdinalIgnoreCase) &&
-             !currentRole.Equals("Manager", StringComparison.OrdinalIgnoreCase)))
+        if (!IsPrivilegedRole(currentRole))
         {
             throw new UnauthorizedAccessException("Only Administrators and Managers can cancel sales.");
         }
@@ -407,7 +609,14 @@ public class SaleService : ISaleService
         Sale? cancelledSale = null;
         await _unitOfWork.ExecuteInTransactionAsync(async () =>
         {
-            var sale = await _saleRepository.GetWithItemsByIdAsync(id)
+            var sale = (_stockBatchRepository != null
+                ? await _saleRepository.Query()
+                    .Include(s => s.SaleItems)
+                        .ThenInclude(si => si.Product)
+                    .Include(s => s.SaleItems)
+                        .ThenInclude(si => si.ProductVariant)
+                    .FirstOrDefaultAsync(s => s.Id == id)
+                : await _saleRepository.GetWithItemsByIdAsync(id))
                 ?? throw new KeyNotFoundException($"Sale transaction with ID '{id}' was not found.");
 
             if (sale.Status.Equals("Cancelled", StringComparison.OrdinalIgnoreCase))
@@ -415,33 +624,66 @@ public class SaleService : ISaleService
 
             foreach (var item in sale.SaleItems)
             {
-                if (item.ProductVariantId.HasValue)
+                var unreturnedQty = item.Quantity - item.ReturnedQuantity;
+                if (unreturnedQty <= 0)
+                    continue;
+
+                var notes = item.ProductVariantId.HasValue
+                    ? $"Return of sale {sale.SaleNumber} ({item.VariantName ?? item.SKU})"
+                    : $"Return of sale {sale.SaleNumber}";
+
+                var txId = await _inventoryService.ApplyStockChangeAsync(
+                    item.ProductId,
+                    item.ProductVariantId,
+                    unreturnedQty,
+                    InventoryTransactionType.SaleReturn,
+                    sale.Id,
+                    "SaleReturn",
+                    notes,
+                    currentUserId);
+
+                var fallbackCost = item.ProductVariant != null
+                    ? StockBatchHelper.GetDefaultVariantCost(item.ProductVariant, item.Product)
+                    : (item.Product?.Cost ?? 0m);
+
+                decimal restoredCost = Math.Round(unreturnedQty * (item.UnitCost ?? fallbackCost), 2);
+                Guid? singleBatchId = null;
+
+                if (_stockBatchRepository != null && _stockBatchAllocationRepository != null)
                 {
-                    await _inventoryService.IncreaseStockAsync(
-                        item.ProductId,
-                        item.ProductVariantId,
-                        item.Quantity,
-                        InventoryTransactionType.SaleReturn,
+                    var restored = await StockBatchHelper.RestoreSaleItemBatchesAsync(
+                        _stockBatchRepository,
+                        _stockBatchAllocationRepository,
+                        item,
+                        unreturnedQty,
+                        fallbackCost,
                         sale.Id,
-                        "SaleReturn",
-                        $"Return of sale {sale.SaleNumber} ({item.VariantName ?? item.SKU})",
+                        sale.SaleNumber,
+                        txId != Guid.Empty ? txId : null,
                         currentUserId);
+
+                    restoredCost = restored.TotalRestoredCost;
+                    singleBatchId = restored.SingleBatchId;
                 }
-                else
+
+                if (_transactionRepository != null && txId != Guid.Empty)
                 {
-                    await _inventoryService.IncreaseStockAsync(
-                        item.ProductId,
-                        item.Quantity,
-                        InventoryTransactionType.SaleReturn,
-                        sale.Id,
-                        "SaleReturn",
-                        $"Return of sale {sale.SaleNumber}",
-                        currentUserId);
+                    var tx = await _transactionRepository.GetByIdAsync(txId);
+                    if (tx != null)
+                    {
+                        tx.UnitCost = Math.Round(restoredCost / unreturnedQty, 2);
+                        tx.TotalCost = restoredCost;
+                        tx.StockBatchId = singleBatchId;
+                    }
                 }
+
+                item.ReturnedQuantity = item.Quantity;
+                item.ReturnedTotalCost = item.TotalCost ?? Math.Round(item.ReturnedTotalCost + restoredCost, 2);
             }
 
-            var trackedSale = await _saleRepository.GetByIdAsync(id) ?? sale;
+            var trackedSale = _stockBatchRepository != null ? sale : (await _saleRepository.GetByIdAsync(id) ?? sale);
             trackedSale.Status = "Cancelled";
+            trackedSale.ReturnedAmount = trackedSale.TotalAmount;
             await _saleRepository.UpdateAsync(trackedSale);
             await _unitOfWork.SaveChangesAsync();
             cancelledSale = trackedSale;
@@ -468,7 +710,20 @@ public class SaleService : ISaleService
         }
     }
 
-    private static SaleDto MapToDto(Sale s)
+    private static bool IsPrivilegedRole(string? role)
+        => !string.IsNullOrEmpty(role) &&
+           (role.Equals("Admin", StringComparison.OrdinalIgnoreCase) ||
+            role.Equals("Manager", StringComparison.OrdinalIgnoreCase));
+
+    private static string? NormalizeIdempotencyKey(string? key)
+    {
+        if (string.IsNullOrWhiteSpace(key))
+            return null;
+        var trimmed = key.Trim();
+        return trimmed.Length > 128 ? trimmed[..128] : trimmed;
+    }
+
+    private static SaleDto MapToDto(Sale s, bool includeCost)
     {
         var pv = s.PaymentVerification;
         var bankName = pv?.PaymentDestination?.BankName ?? pv?.PaymentDestination?.Name ?? pv?.BankCode;
@@ -522,6 +777,7 @@ public class SaleService : ISaleService
                 ? s.TotalBottleDeposit
                 : s.SaleItems.Where(si => !si.IsBottleExchange).Sum(si => si.BottleDepositAmount * si.Quantity),
             TotalAmount = s.TotalAmount,
+            ReturnedAmount = s.ReturnedAmount,
             PaymentMethod = paymentMethod,
             BankName = bankName,
             PaymentProvider = provider,
@@ -547,14 +803,17 @@ public class SaleService : ISaleService
                     ? ProductDtoMapper.MapVariant(si.ProductVariant).Attributes
                     : ProductDtoMapper.DeserializeAttributesSnapshot(si.VariantAttributesJson),
                 Quantity = si.Quantity,
+                ReturnedQuantity = si.ReturnedQuantity,
                 UnitPrice = si.UnitPrice,
                 DiscountAmount = si.DiscountAmount,
                 Subtotal = si.Subtotal,
                 TotalPrice = si.TotalPrice,
+                UnitCost = includeCost ? si.UnitCost : null,
+                TotalCost = includeCost ? si.TotalCost : null,
+                ReturnedTotalCost = includeCost ? si.ReturnedTotalCost : null,
                 IsBottleExchange = si.IsBottleExchange,
                 BottleDepositAmount = si.BottleDepositAmount
             }).ToList()
         };
     }
 }
-

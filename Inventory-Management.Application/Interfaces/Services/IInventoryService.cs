@@ -57,7 +57,39 @@ public interface IInventoryService
         string? notes,
         string? createdBy);
 
+    Task AdjustStockAsync(
+        Guid productId,
+        Guid? productVariantId,
+        int delta,
+        string? notes,
+        string? createdBy,
+        decimal? unitCost,
+        Guid? stockBatchId = null,
+        string? batchNumber = null,
+        string? idempotencyKey = null);
+
+    Task<Guid> ApplyStockChangeAsync(
+        Guid productId,
+        Guid? productVariantId,
+        int delta,
+        InventoryTransactionType type,
+        Guid? referenceId,
+        string? referenceType,
+        string? notes,
+        string? createdBy,
+        decimal? unitCost = null,
+        decimal? totalCost = null,
+        Guid? stockBatchId = null,
+        string? idempotencyKey = null);
+
     Task<PagedResponse<InventoryTransactionDto>> GetTransactionsAsync(InventoryTransactionFilterDto filter);
 
     Task<ProductStockDto> GetProductStockAsync(Guid productId);
+
+    Task<PagedResponse<StockBatchDto>> GetBatchesAsync(StockBatchFilterDto filter);
+
+    Task<ProductStockBatchesSummaryDto> GetProductBatchesAsync(
+        Guid productId,
+        Guid? productVariantId = null,
+        bool includeDepleted = false);
 }

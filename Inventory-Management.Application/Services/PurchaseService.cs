@@ -20,11 +20,13 @@ public class PurchaseService : IPurchaseService
     private readonly IInventoryService _inventoryService;
     private readonly IUnitOfWork _unitOfWork;
     private readonly INotificationService _notificationService;
-    private readonly IGenericRepository<Inventory_Management.Domain.Entities.BottleInventory> _bottleInvRepo;
+    private readonly IGenericRepository<BottleInventory> _bottleInvRepo;
     private readonly IGenericRepository<BottleTransaction> _bottleTxRepo;
-    private readonly Inventory_Management.Application.Interfaces.Services.ICurrentTenant _currentTenant;
+    private readonly ICurrentTenant _currentTenant;
     private readonly IGenericRepository<Tenant> _tenantRepo;
     private readonly IBackgroundTaskQueue? _taskQueue;
+    private readonly IGenericRepository<StockBatch>? _stockBatchRepository;
+    private readonly IGenericRepository<StockBatchAllocation>? _stockBatchAllocationRepository;
 
     public PurchaseService(
         IPurchaseRepository purchaseRepository,
@@ -34,12 +36,14 @@ public class PurchaseService : IPurchaseService
         IInventoryService inventoryService,
         IUnitOfWork unitOfWork,
         INotificationService notificationService,
-        IGenericRepository<Inventory_Management.Domain.Entities.BottleInventory> bottleInvRepo,
+        IGenericRepository<BottleInventory> bottleInvRepo,
         IGenericRepository<BottleTransaction> bottleTxRepo,
-        Inventory_Management.Application.Interfaces.Services.ICurrentTenant currentTenant,
+        ICurrentTenant currentTenant,
         IGenericRepository<Tenant> tenantRepo,
         IBackgroundTaskQueue? taskQueue = null,
-        IGenericRepository<ProductVariant>? variantRepository = null)
+        IGenericRepository<ProductVariant>? variantRepository = null,
+        IGenericRepository<StockBatch>? stockBatchRepository = null,
+        IGenericRepository<StockBatchAllocation>? stockBatchAllocationRepository = null)
     {
         _purchaseRepository = purchaseRepository;
         _purchaseItemRepository = purchaseItemRepository;
@@ -54,6 +58,8 @@ public class PurchaseService : IPurchaseService
         _tenantRepo = tenantRepo;
         _taskQueue = taskQueue;
         _variantRepository = variantRepository;
+        _stockBatchRepository = stockBatchRepository;
+        _stockBatchAllocationRepository = stockBatchAllocationRepository;
     }
 
     public async Task<PurchaseDto> GetByIdAsync(Guid id)
@@ -72,6 +78,8 @@ public class PurchaseService : IPurchaseService
                 .ThenInclude(i => i.Product)
                 .ThenInclude(p => p!.BottleType)
             .Include(p => p.PurchaseItems)
+                .ThenInclude(i => i.StockBatch)
+            .Include(p => p.PurchaseItems)
                 .ThenInclude(i => i.ProductVariant)
                     .ThenInclude(v => v!.VariantAttributeValues.Where(l => !l.IsDeleted))
                         .ThenInclude(l => l.VariantAttributeValue!)
@@ -84,6 +92,16 @@ public class PurchaseService : IPurchaseService
 
     public async Task<PurchaseDto> AddAsync(CreatePurchaseDto dto, string? createdBy)
     {
+        var idempotencyKey = NormalizeIdempotencyKey(dto.IdempotencyKey);
+        if (idempotencyKey != null)
+        {
+            var existing = await _purchaseRepository.Query()
+                .AsNoTracking()
+                .FirstOrDefaultAsync(p => p.IdempotencyKey == idempotencyKey);
+            if (existing != null)
+                return await GetByIdAsync(existing.Id);
+        }
+
         var lines = await ValidateLines(dto.Items);
         var supplier = await RequireActiveSupplierAsync(dto.SupplierId);
 
@@ -99,6 +117,7 @@ public class PurchaseService : IPurchaseService
                 Status = PurchaseStatus.Draft,
                 Notes = dto.Notes?.Trim(),
                 CreatedBy = createdBy,
+                IdempotencyKey = idempotencyKey,
                 CreatedAt = DateTime.UtcNow
             };
 
@@ -194,58 +213,72 @@ public class PurchaseService : IPurchaseService
             if (purchase.SupplierId.HasValue)
                 await RequireActiveSupplierAsync(purchase.SupplierId);
 
-            foreach (var item in purchase.PurchaseItems)
+            var isBottleManagementEnabled = await IsBottleManagementEnabledAsync();
+            var tenantId = _currentTenant.TenantId ?? purchase.TenantId;
+            var batchSeq = 1;
+
+            foreach (var item in purchase.PurchaseItems.OrderBy(i => i.Id))
             {
-                item.TotalCost = item.Quantity * item.UnitCost;
-                if (item.ProductVariantId.HasValue)
+                if (item.UnitCost < 0)
+                    throw new InvalidOperationException("Purchase item unit cost cannot be negative.");
+
+                item.UnitCost = Math.Round(item.UnitCost, 2);
+                item.TotalCost = Math.Round(item.Quantity * item.UnitCost, 2);
+
+                Guid? batchId = null;
+                if (_stockBatchRepository != null)
                 {
-                    await _inventoryService.IncreaseStockAsync(
+                    var batch = await StockBatchHelper.CreateBatchAsync(
+                        _stockBatchRepository,
+                        tenantId,
                         item.ProductId,
                         item.ProductVariantId,
                         item.Quantity,
-                        InventoryTransactionType.Purchase,
-                        purchase.Id,
-                        "Purchase",
-                        $"Purchase {purchase.PurchaseNumber} ({item.VariantName ?? item.VariantSKU})",
-                        createdBy);
-
-                    if (_variantRepository != null && item.UnitCost > 0)
-                    {
-                        var variant = item.ProductVariant ?? await _variantRepository.GetByIdAsync(item.ProductVariantId.Value);
-                        if (variant != null)
-                        {
-                            variant.PurchasePrice = item.UnitCost;
-                            variant.UpdatedAt = DateTime.UtcNow;
-                            await _variantRepository.UpdateAsync(variant);
-                        }
-                    }
+                        item.UnitCost,
+                        StockBatchSourceType.Purchase,
+                        $"{purchase.PurchaseNumber}-{batchSeq:D2}",
+                        purchase.PurchaseDate,
+                        purchaseItemId: item.Id,
+                        sourceReferenceId: purchase.Id,
+                        notes: $"Purchase {purchase.PurchaseNumber}",
+                        createdBy: createdBy);
+                    batchId = batch.Id;
                 }
-                else
-                {
-                    await _inventoryService.IncreaseStockAsync(
-                        item.ProductId,
-                        item.Quantity,
-                        InventoryTransactionType.Purchase,
-                        purchase.Id,
-                        "Purchase",
-                        $"Purchase {purchase.PurchaseNumber}",
-                        createdBy);
-                }
+                batchSeq++;
 
-                var isBottleManagementEnabled = false;
-                if (_currentTenant.TenantId.HasValue)
+                var notes = item.ProductVariantId.HasValue
+                    ? $"Purchase {purchase.PurchaseNumber} ({item.VariantName ?? item.VariantSKU})"
+                    : $"Purchase {purchase.PurchaseNumber}";
+
+                await _inventoryService.ApplyStockChangeAsync(
+                    item.ProductId,
+                    item.ProductVariantId,
+                    item.Quantity,
+                    InventoryTransactionType.Purchase,
+                    purchase.Id,
+                    "Purchase",
+                    notes,
+                    createdBy,
+                    unitCost: item.UnitCost,
+                    totalCost: item.TotalCost,
+                    stockBatchId: batchId);
+
+                if (item.ProductVariantId.HasValue && _variantRepository != null && item.UnitCost > 0)
                 {
-                    var tenant = await _tenantRepo.GetByIdAsync(_currentTenant.TenantId.Value);
-                    if (tenant != null)
+                    var variant = item.ProductVariant ?? await _variantRepository.GetByIdAsync(item.ProductVariantId.Value);
+                    if (variant != null)
                     {
-                        isBottleManagementEnabled = tenant.EnableBottleManagement;
+                        variant.PurchasePrice = item.UnitCost;
+                        variant.UpdatedAt = DateTime.UtcNow;
+                        await _variantRepository.UpdateAsync(variant);
                     }
                 }
 
                 if (isBottleManagementEnabled && item.Product != null && item.Product.IsReturnable && item.Product.BottleTypeId.HasValue)
                 {
                     var bInv = await _bottleInvRepo.Query().FirstOrDefaultAsync(x => x.BottleTypeId == item.Product.BottleTypeId.Value);
-                    if (bInv == null) throw new InvalidOperationException($"Bottle inventory not found for type {item.Product.BottleTypeId}");
+                    if (bInv == null)
+                        throw new InvalidOperationException($"Bottle inventory not found for type {item.Product.BottleTypeId}");
 
                     if (bInv.EmptyBottles < item.Quantity)
                         throw new InvalidOperationException($"Not enough empty bottles for '{item.Product.Name}'. Required: {item.Quantity}, Available: {bInv.EmptyBottles}. Shortage: {item.Quantity - bInv.EmptyBottles}");
@@ -297,6 +330,152 @@ public class PurchaseService : IPurchaseService
         return result;
     }
 
+    public async Task<PurchaseDto> ReturnItemsAsync(Guid id, PurchaseReturnRequestDto dto, string? createdBy)
+    {
+        if (dto.Items == null || dto.Items.Count == 0)
+            throw new ArgumentException("Please specify at least one item to return.");
+
+        if (dto.Items.Any(i => i.Quantity <= 0))
+            throw new ArgumentException("Return quantity must be greater than zero.");
+
+        if (dto.Items.Select(i => i.PurchaseItemId).Distinct().Count() != dto.Items.Count)
+            throw new ArgumentException("Duplicate purchase items are not allowed in a single return request.");
+
+        string purchaseNumber = string.Empty;
+        decimal totalReturnedCost = 0m;
+
+        await _unitOfWork.ExecuteInTransactionAsync(async () =>
+        {
+            var purchase = await _purchaseRepository.GetWithItemsByIdAsync(id)
+                ?? throw new KeyNotFoundException($"Purchase with ID {id} not found.");
+
+            if (!string.Equals(purchase.Status, PurchaseStatus.Completed, StringComparison.OrdinalIgnoreCase))
+                throw new InvalidOperationException("Only completed purchases can have items returned.");
+
+            var isBottleManagementEnabled = await IsBottleManagementEnabledAsync();
+            var tenantId = _currentTenant.TenantId ?? purchase.TenantId;
+            var reasonSuffix = string.IsNullOrWhiteSpace(dto.Notes) ? string.Empty : $" - {dto.Notes.Trim()}";
+
+            foreach (var req in dto.Items)
+            {
+                var item = purchase.PurchaseItems.FirstOrDefault(pi => pi.Id == req.PurchaseItemId)
+                    ?? throw new KeyNotFoundException($"Purchase item with ID {req.PurchaseItemId} was not found on purchase '{purchase.PurchaseNumber}'.");
+
+                var returnableQty = item.Quantity - item.ReturnedQuantity;
+                if (req.Quantity > returnableQty)
+                {
+                    throw new InvalidOperationException(
+                        $"Cannot return {req.Quantity} unit(s) of '{item.Product?.Name ?? item.ProductId.ToString()}'. Maximum returnable: {returnableQty}.");
+                }
+
+                var batch = item.StockBatch ?? (_stockBatchRepository != null
+                    ? await _stockBatchRepository.Query().FirstOrDefaultAsync(sb => sb.PurchaseItemId == item.Id)
+                    : null);
+
+                var unitCost = batch?.UnitCost ?? item.UnitCost;
+                var lineReturnCost = Math.Round(req.Quantity * unitCost, 2);
+
+                if (batch != null)
+                {
+                    if (batch.RemainingQuantity < req.Quantity)
+                    {
+                        throw new InvalidOperationException(
+                            $"Cannot return {req.Quantity} unit(s) from batch '{batch.BatchNumber}'. Only {batch.RemainingQuantity} unit(s) remain unsold in this batch.");
+                    }
+
+                    batch.RemainingQuantity -= req.Quantity;
+                    await _stockBatchRepository!.UpdateAsync(batch);
+                }
+
+                var txNotes = item.ProductVariantId.HasValue
+                    ? $"Purchase return {purchase.PurchaseNumber} ({item.VariantName ?? item.VariantSKU}){reasonSuffix}"
+                    : $"Purchase return {purchase.PurchaseNumber}{reasonSuffix}";
+
+                var txId = await _inventoryService.ApplyStockChangeAsync(
+                    item.ProductId,
+                    item.ProductVariantId,
+                    -req.Quantity,
+                    InventoryTransactionType.PurchaseReversal,
+                    purchase.Id,
+                    "PurchaseReturn",
+                    txNotes,
+                    createdBy,
+                    unitCost: unitCost,
+                    totalCost: lineReturnCost,
+                    stockBatchId: batch?.Id);
+
+                if (batch != null && _stockBatchAllocationRepository != null)
+                {
+                    await _stockBatchAllocationRepository.AddAsync(new StockBatchAllocation
+                    {
+                        Id = Guid.NewGuid(),
+                        TenantId = tenantId,
+                        StockBatchId = batch.Id,
+                        InventoryTransactionId = txId != Guid.Empty ? txId : null,
+                        AllocationType = StockBatchAllocationType.PurchaseReturn,
+                        Quantity = req.Quantity,
+                        UnitCost = unitCost,
+                        TotalCost = lineReturnCost,
+                        ReversedQuantity = 0,
+                        CreatedAt = DateTime.UtcNow
+                    });
+                }
+
+                item.ReturnedQuantity += req.Quantity;
+                totalReturnedCost += lineReturnCost;
+
+                if (isBottleManagementEnabled && item.Product != null && item.Product.IsReturnable && item.Product.BottleTypeId.HasValue)
+                {
+                    var bInv = await _bottleInvRepo.Query().FirstOrDefaultAsync(x => x.BottleTypeId == item.Product.BottleTypeId.Value);
+                    if (bInv == null)
+                        throw new InvalidOperationException($"Bottle inventory not found for type {item.Product.BottleTypeId}");
+
+                    if (bInv.FullBottles < req.Quantity)
+                        throw new InvalidOperationException($"Not enough full bottles to return for '{item.Product.Name}'. Required: {req.Quantity}, Available: {bInv.FullBottles}");
+
+                    bInv.EmptyBottles += req.Quantity;
+                    bInv.FullBottles -= req.Quantity;
+                    bInv.LastUpdatedAt = DateTime.UtcNow;
+
+                    await _bottleTxRepo.AddAsync(new BottleTransaction
+                    {
+                        BottleTypeId = item.Product.BottleTypeId.Value,
+                        TransactionType = BottleTransactionType.Adjustment,
+                        ReferenceType = "PurchaseReturn",
+                        ReferenceId = purchase.Id,
+                        Quantity = req.Quantity,
+                        Notes = txNotes,
+                        CreatedBy = createdBy,
+                        CreatedAt = DateTime.UtcNow
+                    });
+                }
+            }
+
+            purchase.UpdatedAt = DateTime.UtcNow;
+            await _purchaseRepository.UpdateAsync(purchase);
+            await _unitOfWork.SaveChangesAsync();
+            purchaseNumber = purchase.PurchaseNumber;
+        });
+
+        await NotificationDispatchHelper.TryQueueRolesNotificationAsync(
+            _taskQueue,
+            _notificationService,
+            _currentTenant.TenantId,
+            new[] { "Admin", "Manager" },
+            new NotificationDto
+            {
+                Title = "Purchase Return Processed",
+                Message = $"Returned items worth {totalReturnedCost:N2} ETB from purchase {purchaseNumber}.",
+                Type = "warning",
+                Icon = "assignment_return",
+                RelatedEntityId = id,
+                RelatedEntityType = "Purchase",
+                Link = $"/purchases/{id}"
+            });
+
+        return await GetByIdAsync(id);
+    }
+
     public async Task CancelAsync(Guid id, string? createdBy)
     {
         string? cancelledNumber = null;
@@ -310,68 +489,97 @@ public class PurchaseService : IPurchaseService
 
             if (purchase.Status == PurchaseStatus.Completed)
             {
+                var isBottleManagementEnabled = await IsBottleManagementEnabledAsync();
+                var tenantId = _currentTenant.TenantId ?? purchase.TenantId;
+
                 foreach (var item in purchase.PurchaseItems)
                 {
-                    item.TotalCost = item.Quantity * item.UnitCost;
-                    if (item.ProductVariantId.HasValue)
+                    var unreturnedQty = item.Quantity - item.ReturnedQuantity;
+                    if (unreturnedQty <= 0)
+                        continue;
+
+                    var batch = item.StockBatch ?? (_stockBatchRepository != null
+                        ? await _stockBatchRepository.Query().FirstOrDefaultAsync(sb => sb.PurchaseItemId == item.Id)
+                        : null);
+
+                    if (batch != null && batch.RemainingQuantity < unreturnedQty)
                     {
-                        await _inventoryService.DecreaseStockAsync(
-                            item.ProductId,
-                            item.ProductVariantId,
-                            item.Quantity,
-                            InventoryTransactionType.PurchaseReversal,
-                            purchase.Id,
-                            "Purchase Cancelled",
-                            $"Cancelled Purchase {purchase.PurchaseNumber} ({item.VariantName ?? item.VariantSKU})",
-                            createdBy);
-                    }
-                    else
-                    {
-                        await _inventoryService.DecreaseStockAsync(
-                            item.ProductId,
-                            item.Quantity,
-                            InventoryTransactionType.Adjustment,
-                            purchase.Id,
-                            "Purchase Cancelled",
-                            $"Cancelled Purchase {purchase.PurchaseNumber}",
-                            createdBy);
+                        var consumedCount = unreturnedQty - batch.RemainingQuantity;
+                        throw new InvalidOperationException(
+                            $"Cannot cancel purchase '{purchase.PurchaseNumber}' because {consumedCount} unit(s) of '{item.Product?.Name ?? item.ProductId.ToString()}' (batch {batch.BatchNumber}) have already been sold or deducted. Use a purchase return for the remaining {batch.RemainingQuantity} unit(s).");
                     }
 
-                var isBottleManagementEnabled = false;
-                if (_currentTenant.TenantId.HasValue)
-                {
-                    var tenant = await _tenantRepo.GetByIdAsync(_currentTenant.TenantId.Value);
-                    if (tenant != null)
+                    var unitCost = batch?.UnitCost ?? item.UnitCost;
+                    var reversalTotal = Math.Round(unreturnedQty * unitCost, 2);
+
+                    if (batch != null)
                     {
-                        isBottleManagementEnabled = tenant.EnableBottleManagement;
+                        batch.RemainingQuantity -= unreturnedQty;
+                        await _stockBatchRepository!.UpdateAsync(batch);
+                    }
+
+                    var notes = item.ProductVariantId.HasValue
+                        ? $"Cancelled Purchase {purchase.PurchaseNumber} ({item.VariantName ?? item.VariantSKU})"
+                        : $"Cancelled Purchase {purchase.PurchaseNumber}";
+
+                    var txId = await _inventoryService.ApplyStockChangeAsync(
+                        item.ProductId,
+                        item.ProductVariantId,
+                        -unreturnedQty,
+                        InventoryTransactionType.PurchaseReversal,
+                        purchase.Id,
+                        "Purchase Cancelled",
+                        notes,
+                        createdBy,
+                        unitCost: unitCost,
+                        totalCost: reversalTotal,
+                        stockBatchId: batch?.Id);
+
+                    if (batch != null && _stockBatchAllocationRepository != null)
+                    {
+                        await _stockBatchAllocationRepository.AddAsync(new StockBatchAllocation
+                        {
+                            Id = Guid.NewGuid(),
+                            TenantId = tenantId,
+                            StockBatchId = batch.Id,
+                            InventoryTransactionId = txId != Guid.Empty ? txId : null,
+                            AllocationType = StockBatchAllocationType.PurchaseReversal,
+                            Quantity = unreturnedQty,
+                            UnitCost = unitCost,
+                            TotalCost = reversalTotal,
+                            ReversedQuantity = 0,
+                            CreatedAt = DateTime.UtcNow
+                        });
+                    }
+
+                    item.ReturnedQuantity = item.Quantity;
+
+                    if (isBottleManagementEnabled && item.Product != null && item.Product.IsReturnable && item.Product.BottleTypeId.HasValue)
+                    {
+                        var bInv = await _bottleInvRepo.Query().FirstOrDefaultAsync(x => x.BottleTypeId == item.Product.BottleTypeId.Value);
+                        if (bInv == null)
+                            throw new InvalidOperationException($"Bottle inventory not found for type {item.Product.BottleTypeId}");
+
+                        if (bInv.FullBottles < unreturnedQty)
+                            throw new InvalidOperationException($"Not enough full bottles to cancel for '{item.Product.Name}'. Required: {unreturnedQty}, Available: {bInv.FullBottles}");
+
+                        bInv.EmptyBottles += unreturnedQty;
+                        bInv.FullBottles -= unreturnedQty;
+                        bInv.LastUpdatedAt = DateTime.UtcNow;
+
+                        await _bottleTxRepo.AddAsync(new BottleTransaction
+                        {
+                            BottleTypeId = item.Product.BottleTypeId.Value,
+                            TransactionType = BottleTransactionType.Adjustment,
+                            ReferenceType = "Purchase Cancelled",
+                            ReferenceId = purchase.Id,
+                            Quantity = unreturnedQty,
+                            Notes = $"Cancelled Purchase {purchase.PurchaseNumber}",
+                            CreatedBy = createdBy,
+                            CreatedAt = DateTime.UtcNow
+                        });
                     }
                 }
-
-                if (isBottleManagementEnabled && item.Product != null && item.Product.IsReturnable && item.Product.BottleTypeId.HasValue)
-                {
-                    var bInv = await _bottleInvRepo.Query().FirstOrDefaultAsync(x => x.BottleTypeId == item.Product.BottleTypeId.Value);
-                    if (bInv == null) throw new InvalidOperationException($"Bottle inventory not found for type {item.Product.BottleTypeId}");
-
-                    if (bInv.FullBottles < item.Quantity)
-                        throw new InvalidOperationException($"Not enough full bottles to cancel for '{item.Product.Name}'. Required: {item.Quantity}, Available: {bInv.FullBottles}");
-
-                    bInv.EmptyBottles += item.Quantity;
-                    bInv.FullBottles -= item.Quantity;
-                    bInv.LastUpdatedAt = DateTime.UtcNow;
-
-                    await _bottleTxRepo.AddAsync(new BottleTransaction
-                    {
-                        BottleTypeId = item.Product.BottleTypeId.Value,
-                        TransactionType = BottleTransactionType.Adjustment,
-                        ReferenceType = "Purchase Cancelled",
-                        ReferenceId = purchase.Id,
-                        Quantity = item.Quantity, // might need to be negative depending on how Adjustment is handled, but usually Quantity is absolute
-                        Notes = $"Cancelled Purchase {purchase.PurchaseNumber}",
-                        CreatedBy = createdBy,
-                        CreatedAt = DateTime.UtcNow
-                    });
-                }
-            }
             }
 
             purchase.Status = PurchaseStatus.Cancelled;
@@ -410,6 +618,15 @@ public class PurchaseService : IPurchaseService
 
         await _purchaseRepository.DeleteAsync(purchase.Id);
         await _unitOfWork.SaveChangesAsync();
+    }
+
+    private async Task<bool> IsBottleManagementEnabledAsync()
+    {
+        if (!_currentTenant.TenantId.HasValue)
+            return false;
+
+        var tenant = await _tenantRepo.GetByIdAsync(_currentTenant.TenantId.Value);
+        return tenant?.EnableBottleManagement == true;
     }
 
     private async Task<Supplier?> RequireActiveSupplierAsync(Guid? supplierId)
@@ -473,7 +690,11 @@ public class PurchaseService : IPurchaseService
             if (line.UnitCost.HasValue && line.UnitCost.Value < 0)
                 throw new ArgumentException("Unit cost cannot be negative.");
 
-            if (!line.UnitCost.HasValue && ((variant != null ? (variant.PurchasePrice > 0 ? variant.PurchasePrice : variant.Cost) : product.Cost) < 0))
+            var defaultCost = variant != null
+                ? StockBatchHelper.GetDefaultVariantCost(variant, product)
+                : product.Cost;
+
+            if (!line.UnitCost.HasValue && defaultCost < 0)
                 throw new InvalidOperationException($"Product '{product.Name}' has an invalid cost.");
 
             validated.Add((product, variant, line));
@@ -488,10 +709,10 @@ public class PurchaseService : IPurchaseService
         foreach (var (product, variant, line) in lines)
         {
             var defaultCost = variant != null
-                ? (variant.PurchasePrice > 0 ? variant.PurchasePrice : variant.Cost)
+                ? StockBatchHelper.GetDefaultVariantCost(variant, product)
                 : product.Cost;
-            var unitCost = line.UnitCost ?? defaultCost;
-            var totalCost = line.Quantity * unitCost;
+            var unitCost = Math.Round(line.UnitCost ?? defaultCost, 2);
+            var totalCost = Math.Round(line.Quantity * unitCost, 2);
             total += totalCost;
 
             string? attrsJson = null;
@@ -511,12 +732,13 @@ public class PurchaseService : IPurchaseService
                 VariantSKU = variant?.SKU,
                 VariantAttributesJson = attrsJson,
                 Quantity = line.Quantity,
+                ReturnedQuantity = 0,
                 UnitCost = unitCost,
                 TotalCost = totalCost
             });
         }
 
-        purchase.TotalAmount = total;
+        purchase.TotalAmount = Math.Round(total, 2);
     }
 
     private static void EnsureDraft(Purchase purchase, string message)
@@ -531,6 +753,14 @@ public class PurchaseService : IPurchaseService
         return value.Kind == DateTimeKind.Unspecified
             ? DateTime.SpecifyKind(value, DateTimeKind.Utc)
             : value.ToUniversalTime();
+    }
+
+    private static string? NormalizeIdempotencyKey(string? key)
+    {
+        if (string.IsNullOrWhiteSpace(key))
+            return null;
+        var trimmed = key.Trim();
+        return trimmed.Length > 128 ? trimmed[..128] : trimmed;
     }
 
     private static PurchaseDto MapToDto(Purchase p) => new()
@@ -563,6 +793,10 @@ public class PurchaseService : IPurchaseService
                 ? ProductDtoMapper.MapVariant(i.ProductVariant).Attributes
                 : ProductDtoMapper.DeserializeAttributesSnapshot(i.VariantAttributesJson),
             Quantity = i.Quantity,
+            ReturnedQuantity = i.ReturnedQuantity,
+            StockBatchId = i.StockBatch?.Id,
+            BatchNumber = i.StockBatch?.BatchNumber,
+            BatchRemainingQuantity = i.StockBatch?.RemainingQuantity,
             IsReturnable = i.Product?.IsReturnable ?? false,
             BottleTypeId = i.Product?.BottleTypeId,
             BottleTypeName = i.Product?.BottleType?.Name,
@@ -571,8 +805,3 @@ public class PurchaseService : IPurchaseService
         }).ToList()
     };
 }
-
-
-
-
-

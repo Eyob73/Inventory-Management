@@ -374,6 +374,10 @@ namespace Inventory_Management.Infrastructure.Migrations
                         .HasMaxLength(450)
                         .HasColumnType("character varying(450)");
 
+                    b.Property<string>("IdempotencyKey")
+                        .HasMaxLength(128)
+                        .HasColumnType("character varying(128)");
+
                     b.Property<int>("NewQuantity")
                         .HasColumnType("integer");
 
@@ -400,13 +404,22 @@ namespace Inventory_Management.Infrastructure.Migrations
                         .HasMaxLength(50)
                         .HasColumnType("character varying(50)");
 
+                    b.Property<Guid?>("StockBatchId")
+                        .HasColumnType("uuid");
+
                     b.Property<Guid?>("TenantId")
                         .HasColumnType("uuid");
+
+                    b.Property<decimal?>("TotalCost")
+                        .HasColumnType("numeric(18,2)");
 
                     b.Property<string>("Type")
                         .IsRequired()
                         .HasMaxLength(40)
                         .HasColumnType("character varying(40)");
+
+                    b.Property<decimal?>("UnitCost")
+                        .HasColumnType("numeric(18,2)");
 
                     b.Property<string>("VariantName")
                         .HasMaxLength(250)
@@ -428,7 +441,15 @@ namespace Inventory_Management.Infrastructure.Migrations
 
                     b.HasIndex("ReferenceId");
 
+                    b.HasIndex("StockBatchId");
+
+                    b.HasIndex("TenantId");
+
                     b.HasIndex("Type");
+
+                    b.HasIndex("TenantId", "IdempotencyKey")
+                        .IsUnique()
+                        .HasFilter("\"TenantId\" IS NOT NULL AND \"IdempotencyKey\" IS NOT NULL");
 
                     b.ToTable("InventoryTransactions");
                 });
@@ -981,6 +1002,10 @@ namespace Inventory_Management.Infrastructure.Migrations
                         .HasMaxLength(450)
                         .HasColumnType("character varying(450)");
 
+                    b.Property<string>("IdempotencyKey")
+                        .HasMaxLength(128)
+                        .HasColumnType("character varying(128)");
+
                     b.Property<string>("Notes")
                         .HasMaxLength(1000)
                         .HasColumnType("character varying(1000)");
@@ -1021,6 +1046,12 @@ namespace Inventory_Management.Infrastructure.Migrations
 
                     b.HasIndex("SupplierId");
 
+                    b.HasIndex("TenantId");
+
+                    b.HasIndex("TenantId", "IdempotencyKey")
+                        .IsUnique()
+                        .HasFilter("\"TenantId\" IS NOT NULL AND \"IdempotencyKey\" IS NOT NULL");
+
                     b.ToTable("Purchases");
                 });
 
@@ -1041,6 +1072,11 @@ namespace Inventory_Management.Infrastructure.Migrations
 
                     b.Property<int>("Quantity")
                         .HasColumnType("integer");
+
+                    b.Property<int>("ReturnedQuantity")
+                        .ValueGeneratedOnAdd()
+                        .HasColumnType("integer")
+                        .HasDefaultValue(0);
 
                     b.Property<Guid?>("TenantId")
                         .HasColumnType("uuid");
@@ -1071,7 +1107,10 @@ namespace Inventory_Management.Infrastructure.Migrations
 
                     b.HasIndex("PurchaseId");
 
-                    b.ToTable("PurchaseItems");
+                    b.ToTable("PurchaseItems", t =>
+                        {
+                            t.HasCheckConstraint("CK_PurchaseItems_ReturnedQuantity_Range", "\"ReturnedQuantity\" >= 0 AND \"ReturnedQuantity\" <= \"Quantity\"");
+                        });
                 });
 
             modelBuilder.Entity("Inventory_Management.Domain.Entities.PushSubscription", b =>
@@ -1177,6 +1216,10 @@ namespace Inventory_Management.Infrastructure.Migrations
                     b.Property<decimal>("DiscountAmount")
                         .HasColumnType("numeric(18,2)");
 
+                    b.Property<string>("IdempotencyKey")
+                        .HasMaxLength(128)
+                        .HasColumnType("character varying(128)");
+
                     b.Property<bool>("IsPaymentVerified")
                         .HasColumnType("boolean");
 
@@ -1194,6 +1237,11 @@ namespace Inventory_Management.Infrastructure.Migrations
                     b.Property<string>("PaymentVerificationStatus")
                         .HasMaxLength(50)
                         .HasColumnType("character varying(50)");
+
+                    b.Property<decimal>("ReturnedAmount")
+                        .ValueGeneratedOnAdd()
+                        .HasColumnType("numeric(18,2)")
+                        .HasDefaultValue(0m);
 
                     b.Property<DateTime>("SaleDate")
                         .HasColumnType("timestamp with time zone");
@@ -1239,9 +1287,18 @@ namespace Inventory_Management.Infrastructure.Migrations
 
                     b.HasIndex("Status");
 
+                    b.HasIndex("TenantId");
+
                     b.HasIndex("UserId");
 
-                    b.ToTable("Sales");
+                    b.HasIndex("TenantId", "IdempotencyKey")
+                        .IsUnique()
+                        .HasFilter("\"TenantId\" IS NOT NULL AND \"IdempotencyKey\" IS NOT NULL");
+
+                    b.ToTable("Sales", t =>
+                        {
+                            t.HasCheckConstraint("CK_Sales_ReturnedAmount_NonNegative", "\"ReturnedAmount\" >= 0");
+                        });
                 });
 
             modelBuilder.Entity("Inventory_Management.Domain.Entities.SaleItem", b =>
@@ -1276,6 +1333,16 @@ namespace Inventory_Management.Infrastructure.Migrations
                     b.Property<int>("Quantity")
                         .HasColumnType("integer");
 
+                    b.Property<int>("ReturnedQuantity")
+                        .ValueGeneratedOnAdd()
+                        .HasColumnType("integer")
+                        .HasDefaultValue(0);
+
+                    b.Property<decimal>("ReturnedTotalCost")
+                        .ValueGeneratedOnAdd()
+                        .HasColumnType("numeric(18,2)")
+                        .HasDefaultValue(0m);
+
                     b.Property<string>("SKU")
                         .IsRequired()
                         .HasMaxLength(100)
@@ -1290,7 +1357,13 @@ namespace Inventory_Management.Infrastructure.Migrations
                     b.Property<Guid?>("TenantId")
                         .HasColumnType("uuid");
 
+                    b.Property<decimal?>("TotalCost")
+                        .HasColumnType("numeric(18,2)");
+
                     b.Property<decimal>("TotalPrice")
+                        .HasColumnType("numeric(18,2)");
+
+                    b.Property<decimal?>("UnitCost")
                         .HasColumnType("numeric(18,2)");
 
                     b.Property<decimal>("UnitPrice")
@@ -1312,7 +1385,168 @@ namespace Inventory_Management.Infrastructure.Migrations
 
                     b.HasIndex("SaleId");
 
-                    b.ToTable("SaleItems");
+                    b.ToTable("SaleItems", t =>
+                        {
+                            t.HasCheckConstraint("CK_SaleItems_ReturnedQuantity_Range", "\"ReturnedQuantity\" >= 0 AND \"ReturnedQuantity\" <= \"Quantity\"");
+
+                            t.HasCheckConstraint("CK_SaleItems_UnitCost_NonNegative", "\"UnitCost\" IS NULL OR \"UnitCost\" >= 0");
+                        });
+                });
+
+            modelBuilder.Entity("Inventory_Management.Domain.Entities.StockBatch", b =>
+                {
+                    b.Property<Guid>("Id")
+                        .ValueGeneratedOnAdd()
+                        .HasColumnType("uuid");
+
+                    b.Property<string>("BatchNumber")
+                        .IsRequired()
+                        .HasMaxLength(80)
+                        .HasColumnType("character varying(80)");
+
+                    b.Property<DateTime>("CreatedAt")
+                        .HasColumnType("timestamp with time zone");
+
+                    b.Property<string>("CreatedBy")
+                        .HasMaxLength(450)
+                        .HasColumnType("character varying(450)");
+
+                    b.Property<int>("InitialQuantity")
+                        .HasColumnType("integer");
+
+                    b.Property<string>("Notes")
+                        .HasMaxLength(500)
+                        .HasColumnType("character varying(500)");
+
+                    b.Property<Guid>("ProductId")
+                        .HasColumnType("uuid");
+
+                    b.Property<Guid?>("ProductVariantId")
+                        .HasColumnType("uuid");
+
+                    b.Property<Guid?>("PurchaseItemId")
+                        .HasColumnType("uuid");
+
+                    b.Property<DateTime>("ReceivedAt")
+                        .HasColumnType("timestamp with time zone");
+
+                    b.Property<int>("RemainingQuantity")
+                        .HasColumnType("integer");
+
+                    b.Property<Guid?>("SourceReferenceId")
+                        .HasColumnType("uuid");
+
+                    b.Property<string>("SourceType")
+                        .IsRequired()
+                        .HasMaxLength(32)
+                        .HasColumnType("character varying(32)");
+
+                    b.Property<Guid?>("TenantId")
+                        .HasColumnType("uuid");
+
+                    b.Property<decimal>("TotalCost")
+                        .HasColumnType("numeric(18,2)");
+
+                    b.Property<decimal>("UnitCost")
+                        .HasColumnType("numeric(18,2)");
+
+                    b.Property<uint>("xmin")
+                        .IsConcurrencyToken()
+                        .ValueGeneratedOnAddOrUpdate()
+                        .HasColumnType("xid")
+                        .HasColumnName("xmin");
+
+                    b.HasKey("Id");
+
+                    b.HasIndex("ProductId");
+
+                    b.HasIndex("ProductVariantId");
+
+                    b.HasIndex("PurchaseItemId")
+                        .IsUnique()
+                        .HasFilter("\"PurchaseItemId\" IS NOT NULL");
+
+                    b.HasIndex("TenantId", "SourceType", "SourceReferenceId");
+
+                    b.HasIndex("TenantId", "ProductId", "ProductVariantId", "RemainingQuantity", "ReceivedAt")
+                        .HasDatabaseName("IX_StockBatches_FIFO_Lookup");
+
+                    b.ToTable("StockBatches", t =>
+                        {
+                            t.HasCheckConstraint("CK_StockBatches_InitialQuantity_Positive", "\"InitialQuantity\" > 0");
+
+                            t.HasCheckConstraint("CK_StockBatches_RemainingQuantity_Range", "\"RemainingQuantity\" >= 0 AND \"RemainingQuantity\" <= \"InitialQuantity\"");
+
+                            t.HasCheckConstraint("CK_StockBatches_TotalCost_NonNegative", "\"TotalCost\" >= 0");
+
+                            t.HasCheckConstraint("CK_StockBatches_UnitCost_NonNegative", "\"UnitCost\" >= 0");
+                        });
+                });
+
+            modelBuilder.Entity("Inventory_Management.Domain.Entities.StockBatchAllocation", b =>
+                {
+                    b.Property<Guid>("Id")
+                        .ValueGeneratedOnAdd()
+                        .HasColumnType("uuid");
+
+                    b.Property<string>("AllocationType")
+                        .IsRequired()
+                        .HasMaxLength(32)
+                        .HasColumnType("character varying(32)");
+
+                    b.Property<DateTime>("CreatedAt")
+                        .HasColumnType("timestamp with time zone");
+
+                    b.Property<Guid?>("InventoryTransactionId")
+                        .HasColumnType("uuid");
+
+                    b.Property<int>("Quantity")
+                        .HasColumnType("integer");
+
+                    b.Property<int>("ReversedQuantity")
+                        .HasColumnType("integer");
+
+                    b.Property<Guid?>("SaleItemId")
+                        .HasColumnType("uuid");
+
+                    b.Property<Guid>("StockBatchId")
+                        .HasColumnType("uuid");
+
+                    b.Property<Guid?>("TenantId")
+                        .HasColumnType("uuid");
+
+                    b.Property<decimal>("TotalCost")
+                        .HasColumnType("numeric(18,2)");
+
+                    b.Property<decimal>("UnitCost")
+                        .HasColumnType("numeric(18,2)");
+
+                    b.Property<uint>("xmin")
+                        .IsConcurrencyToken()
+                        .ValueGeneratedOnAddOrUpdate()
+                        .HasColumnType("xid")
+                        .HasColumnName("xmin");
+
+                    b.HasKey("Id");
+
+                    b.HasIndex("InventoryTransactionId");
+
+                    b.HasIndex("SaleItemId");
+
+                    b.HasIndex("StockBatchId");
+
+                    b.HasIndex("TenantId", "AllocationType");
+
+                    b.ToTable("StockBatchAllocations", t =>
+                        {
+                            t.HasCheckConstraint("CK_StockBatchAllocations_Quantity_Positive", "\"Quantity\" > 0");
+
+                            t.HasCheckConstraint("CK_StockBatchAllocations_ReversedQuantity_Range", "\"ReversedQuantity\" >= 0 AND \"ReversedQuantity\" <= \"Quantity\"");
+
+                            t.HasCheckConstraint("CK_StockBatchAllocations_TotalCost_NonNegative", "\"TotalCost\" >= 0");
+
+                            t.HasCheckConstraint("CK_StockBatchAllocations_UnitCost_NonNegative", "\"UnitCost\" >= 0");
+                        });
                 });
 
             modelBuilder.Entity("Inventory_Management.Domain.Entities.Supplier", b =>
@@ -1718,9 +1952,16 @@ namespace Inventory_Management.Infrastructure.Migrations
                         .HasForeignKey("ProductVariantId")
                         .OnDelete(DeleteBehavior.Restrict);
 
+                    b.HasOne("Inventory_Management.Domain.Entities.StockBatch", "StockBatch")
+                        .WithMany()
+                        .HasForeignKey("StockBatchId")
+                        .OnDelete(DeleteBehavior.SetNull);
+
                     b.Navigation("Product");
 
                     b.Navigation("ProductVariant");
+
+                    b.Navigation("StockBatch");
                 });
 
             modelBuilder.Entity("Inventory_Management.Domain.Entities.Notification", b =>
@@ -1913,6 +2154,56 @@ namespace Inventory_Management.Infrastructure.Migrations
                     b.Navigation("Sale");
                 });
 
+            modelBuilder.Entity("Inventory_Management.Domain.Entities.StockBatch", b =>
+                {
+                    b.HasOne("Inventory_Management.Domain.Entities.Product", "Product")
+                        .WithMany()
+                        .HasForeignKey("ProductId")
+                        .OnDelete(DeleteBehavior.Restrict)
+                        .IsRequired();
+
+                    b.HasOne("Inventory_Management.Domain.Entities.ProductVariant", "ProductVariant")
+                        .WithMany()
+                        .HasForeignKey("ProductVariantId")
+                        .OnDelete(DeleteBehavior.Restrict);
+
+                    b.HasOne("Inventory_Management.Domain.Entities.PurchaseItem", "PurchaseItem")
+                        .WithOne("StockBatch")
+                        .HasForeignKey("Inventory_Management.Domain.Entities.StockBatch", "PurchaseItemId")
+                        .OnDelete(DeleteBehavior.Restrict);
+
+                    b.Navigation("Product");
+
+                    b.Navigation("ProductVariant");
+
+                    b.Navigation("PurchaseItem");
+                });
+
+            modelBuilder.Entity("Inventory_Management.Domain.Entities.StockBatchAllocation", b =>
+                {
+                    b.HasOne("Inventory_Management.Domain.Entities.InventoryTransaction", "InventoryTransaction")
+                        .WithMany()
+                        .HasForeignKey("InventoryTransactionId")
+                        .OnDelete(DeleteBehavior.SetNull);
+
+                    b.HasOne("Inventory_Management.Domain.Entities.SaleItem", "SaleItem")
+                        .WithMany("BatchAllocations")
+                        .HasForeignKey("SaleItemId")
+                        .OnDelete(DeleteBehavior.SetNull);
+
+                    b.HasOne("Inventory_Management.Domain.Entities.StockBatch", "StockBatch")
+                        .WithMany("Allocations")
+                        .HasForeignKey("StockBatchId")
+                        .OnDelete(DeleteBehavior.Restrict)
+                        .IsRequired();
+
+                    b.Navigation("InventoryTransaction");
+
+                    b.Navigation("SaleItem");
+
+                    b.Navigation("StockBatch");
+                });
+
             modelBuilder.Entity("Inventory_Management.Domain.Entities.VariantAttributeValue", b =>
                 {
                     b.HasOne("Inventory_Management.Domain.Entities.VariantAttribute", "VariantAttribute")
@@ -2027,9 +2318,24 @@ namespace Inventory_Management.Infrastructure.Migrations
                     b.Navigation("PurchaseItems");
                 });
 
+            modelBuilder.Entity("Inventory_Management.Domain.Entities.PurchaseItem", b =>
+                {
+                    b.Navigation("StockBatch");
+                });
+
             modelBuilder.Entity("Inventory_Management.Domain.Entities.Sale", b =>
                 {
                     b.Navigation("SaleItems");
+                });
+
+            modelBuilder.Entity("Inventory_Management.Domain.Entities.SaleItem", b =>
+                {
+                    b.Navigation("BatchAllocations");
+                });
+
+            modelBuilder.Entity("Inventory_Management.Domain.Entities.StockBatch", b =>
+                {
+                    b.Navigation("Allocations");
                 });
 
             modelBuilder.Entity("Inventory_Management.Domain.Entities.Supplier", b =>

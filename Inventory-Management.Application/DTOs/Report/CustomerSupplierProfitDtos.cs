@@ -68,7 +68,7 @@ public class ProfitReportDto
     public decimal TotalCogs { get; set; }
     public decimal GrossProfit { get; set; }
     public decimal GrossProfitMargin { get; set; }
-    public string CostBasis { get; set; } = "Weighted average of completed purchase costs; product cost used when no purchase history exists.";
+    public string CostBasis { get; set; } = "FIFO stock-batch costing (exact unit cost per stock entry); falls back to weighted average / default product cost only for legacy unbatched records.";
     public IReadOnlyList<ChartPointDto> ProfitOverTime { get; set; } = [];
 }
 

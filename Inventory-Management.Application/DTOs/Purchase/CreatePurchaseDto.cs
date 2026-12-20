@@ -15,7 +15,20 @@ public class CreatePurchaseDto
     public Guid? SupplierId { get; set; }
     public DateTime? PurchaseDate { get; set; }
     public string? Notes { get; set; }
+    public string? IdempotencyKey { get; set; }
     public List<PurchaseLineInputDto> Items { get; set; } = [];
+}
+
+public class PurchaseReturnLineDto
+{
+    public Guid PurchaseItemId { get; set; }
+    public int Quantity { get; set; }
+}
+
+public class PurchaseReturnRequestDto
+{
+    public string? Notes { get; set; }
+    public List<PurchaseReturnLineDto> Items { get; set; } = [];
 }
 
 public class UpdatePurchaseDto

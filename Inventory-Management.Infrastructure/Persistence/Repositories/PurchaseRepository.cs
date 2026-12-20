@@ -19,6 +19,8 @@ public class PurchaseRepository : GenericRepository<Purchase>, IPurchaseReposito
                 .ThenInclude(i => i.Product)
                 .ThenInclude(p => p!.BottleType)
             .Include(p => p.PurchaseItems)
+                .ThenInclude(i => i.StockBatch)
+            .Include(p => p.PurchaseItems)
                 .ThenInclude(i => i.ProductVariant)
                     .ThenInclude(v => v!.VariantAttributeValues.Where(l => !l.IsDeleted))
                         .ThenInclude(l => l.VariantAttributeValue!)
