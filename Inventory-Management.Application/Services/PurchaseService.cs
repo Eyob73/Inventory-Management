@@ -110,26 +110,38 @@ public class PurchaseService : IPurchaseService
         var supplier = await RequireActiveSupplierAsync(dto.SupplierId);
 
         Purchase? created = null;
-        await _unitOfWork.ExecuteInTransactionAsync(async () =>
+        try
         {
-            var purchase = new Purchase
+            await _unitOfWork.ExecuteInTransactionAsync(async () =>
             {
-                Id = Guid.NewGuid(),
-                PurchaseNumber = await _purchaseRepository.GenerateUniquePurchaseNumberAsync(),
-                SupplierId = supplier?.Id,
-                PurchaseDate = NormalizeDate(dto.PurchaseDate),
-                Status = PurchaseStatus.Draft,
-                Notes = dto.Notes?.Trim(),
-                CreatedBy = createdBy,
-                IdempotencyKey = idempotencyKey,
-                CreatedAt = DateTime.UtcNow
-            };
+                var purchase = new Purchase
+                {
+                    Id = Guid.NewGuid(),
+                    PurchaseNumber = await _purchaseRepository.GenerateUniquePurchaseNumberAsync(),
+                    SupplierId = supplier?.Id,
+                    PurchaseDate = NormalizeDate(dto.PurchaseDate),
+                    Status = PurchaseStatus.Draft,
+                    Notes = dto.Notes?.Trim(),
+                    CreatedBy = createdBy,
+                    IdempotencyKey = idempotencyKey,
+                    CreatedAt = DateTime.UtcNow
+                };
 
-            ApplyLines(purchase, lines);
-            await _purchaseRepository.AddAsync(purchase);
-            await _unitOfWork.SaveChangesAsync();
-            created = purchase;
-        });
+                ApplyLines(purchase, lines);
+                await _purchaseRepository.AddAsync(purchase);
+                await _unitOfWork.SaveChangesAsync();
+                created = purchase;
+            });
+        }
+        catch (DbUpdateException) when (idempotencyKey != null)
+        {
+            var existing = await _purchaseRepository.Query()
+                .AsNoTracking()
+                .FirstOrDefaultAsync(p => p.IdempotencyKey == idempotencyKey);
+            if (existing != null)
+                return await GetByIdAsync(existing.Id);
+            throw;
+        }
 
         if (created != null)
         {

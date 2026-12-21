@@ -20,13 +20,9 @@ public class SupplierConfiguration : IEntityTypeConfiguration<Supplier>
         builder.Property(s => s.Email)
             .HasMaxLength(200);
 
-        builder.HasIndex(s => s.Email)
-            .IsUnique()
-            .HasFilter("\"Email\" IS NOT NULL AND \"Email\" <> ''");
-
-        builder.HasIndex(s => s.PhoneNumber)
-            .IsUnique()
-            .HasFilter("\"PhoneNumber\" IS NOT NULL AND \"PhoneNumber\" <> ''");
+        // Tenant-scoped case-insensitive active unique indexes on Email and PhoneNumber
+        // are managed via PostgreSQL expression indexes in migration FixDuplicateConstraintsAndIsolation.
+        builder.HasIndex(s => s.TenantId);
 
         builder.Property(s => s.IsActive)
             .HasDefaultValue(true);

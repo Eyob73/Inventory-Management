@@ -167,7 +167,18 @@ public class ExpenseBudgetService : IExpenseBudgetService
         };
 
         await _budgetRepo.AddAsync(entity, cancellationToken);
-        await _unitOfWork.SaveChangesAsync(cancellationToken);
+        try
+        {
+            await _unitOfWork.SaveChangesAsync(cancellationToken);
+        }
+        catch (DbUpdateException) when (cleanKey != null)
+        {
+            var existing = await _budgetRepo.Query().AsNoTracking()
+                .FirstOrDefaultAsync(b => b.TenantId == tenantId && b.OwnerUserId == ownerUserId && b.IdempotencyKey == cleanKey, cancellationToken);
+            if (existing != null)
+                return (await GetByIdAsync(existing.Id, actor, cancellationToken))!;
+            throw;
+        }
 
         await _audit.LogAsync(tenantId, ownerUserId, "ExpenseBudget", entity.Id, ExpenseAuditActions.Created,
             $"Created budget '{entity.Name}' for {entity.Amount:N2}", actor,
@@ -344,6 +355,7 @@ public class ExpenseBudgetService : IExpenseBudgetService
             IsExceeded = actualSpent > b.Amount,
             TransactionCount = paidCount,
             CreatedByName = b.CreatedByName,
+            IdempotencyKey = b.IdempotencyKey,
             CreatedAt = b.CreatedAt,
             UpdatedAt = b.UpdatedAt
         };

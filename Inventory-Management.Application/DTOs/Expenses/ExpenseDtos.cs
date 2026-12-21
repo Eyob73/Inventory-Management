@@ -257,6 +257,7 @@ public sealed class RecurringExpenseDto
     public int GeneratedExpenseCount { get; set; }
     public int MissedPeriodsCount { get; set; }
     public string? CreatedByName { get; set; }
+    public string? IdempotencyKey { get; set; }
     public DateTime CreatedAt { get; set; }
     public DateTime? UpdatedAt { get; set; }
 }
@@ -320,6 +321,7 @@ public sealed class ExpenseBudgetDto
     public int TransactionCount { get; set; }
 
     public string? CreatedByName { get; set; }
+    public string? IdempotencyKey { get; set; }
     public DateTime CreatedAt { get; set; }
     public DateTime? UpdatedAt { get; set; }
 }

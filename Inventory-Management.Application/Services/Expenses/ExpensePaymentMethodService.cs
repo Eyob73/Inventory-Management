@@ -145,9 +145,11 @@ public partial class ExpensePaymentMethodService : IExpensePaymentMethodService
 
         var normalized = dto.Name.Trim().ToLowerInvariant();
         var exists = await _methodRepo.Query().AsNoTracking()
-            .AnyAsync(m => m.TenantId == tenantId && m.OwnerUserId == ownerUserId && m.NormalizedName == normalized, cancellationToken);
+            .AnyAsync(m => m.TenantId == tenantId &&
+                           (m.OwnerUserId == ownerUserId || (m.OwnerUserId == null && m.IsSystemDefault)) &&
+                           m.NormalizedName == normalized, cancellationToken);
         if (exists)
-            throw new InvalidOperationException($"You already have a payment method named '{dto.Name.Trim()}'.");
+            throw new InvalidOperationException($"A payment method named '{dto.Name.Trim()}' already exists.");
 
         var maxSort = await _methodRepo.Query().AsNoTracking()
             .Where(m => m.TenantId == tenantId && (m.OwnerUserId == ownerUserId || m.OwnerUserId == null))
@@ -175,7 +177,14 @@ public partial class ExpensePaymentMethodService : IExpensePaymentMethodService
         };
 
         await _methodRepo.AddAsync(entity, cancellationToken);
-        await _unitOfWork.SaveChangesAsync(cancellationToken);
+        try
+        {
+            await _unitOfWork.SaveChangesAsync(cancellationToken);
+        }
+        catch (DbUpdateException)
+        {
+            throw new InvalidOperationException($"A payment method named '{entity.Name}' already exists.");
+        }
 
         await _audit.LogAsync(tenantId, ownerUserId, "ExpensePaymentMethod", entity.Id, ExpenseAuditActions.Created,
             $"Created custom payment method '{entity.Name}'", actor, new { entity.Name, entity.Code, entity.RequiresReference }, cancellationToken);
@@ -206,9 +215,12 @@ public partial class ExpensePaymentMethodService : IExpensePaymentMethodService
 
         var normalized = dto.Name.Trim().ToLowerInvariant();
         var duplicate = await _methodRepo.Query().AsNoTracking()
-            .AnyAsync(m => m.TenantId == tenantId && m.OwnerUserId == ownerUserId && m.Id != id && m.NormalizedName == normalized, cancellationToken);
+            .AnyAsync(m => m.TenantId == tenantId &&
+                           m.Id != id &&
+                           (m.OwnerUserId == ownerUserId || (m.OwnerUserId == null && m.IsSystemDefault)) &&
+                           m.NormalizedName == normalized, cancellationToken);
         if (duplicate)
-            throw new InvalidOperationException($"Another of your payment methods is already named '{dto.Name.Trim()}'.");
+            throw new InvalidOperationException($"Another payment method is already named '{dto.Name.Trim()}'.");
 
         var before = new { entity.Name, entity.Code, entity.Description, entity.Icon, entity.RequiresReference, entity.IsActive };
 
@@ -222,7 +234,14 @@ public partial class ExpensePaymentMethodService : IExpensePaymentMethodService
         if (dto.SortOrder > 0) entity.SortOrder = dto.SortOrder;
         entity.UpdatedAt = DateTime.UtcNow;
 
-        await _unitOfWork.SaveChangesAsync(cancellationToken);
+        try
+        {
+            await _unitOfWork.SaveChangesAsync(cancellationToken);
+        }
+        catch (DbUpdateException)
+        {
+            throw new InvalidOperationException($"Another payment method is already named '{entity.Name}'.");
+        }
 
         await _audit.LogAsync(tenantId, ownerUserId, "ExpensePaymentMethod", entity.Id, ExpenseAuditActions.Updated,
             $"Updated payment method '{entity.Name}'", actor,

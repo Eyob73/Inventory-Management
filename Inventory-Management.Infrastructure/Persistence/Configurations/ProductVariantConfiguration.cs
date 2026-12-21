@@ -57,13 +57,8 @@ public class ProductVariantConfiguration : IEntityTypeConfiguration<ProductVaria
         builder.HasIndex(pv => pv.ProductId);
         builder.HasIndex(pv => pv.TenantId);
 
-        builder.HasIndex(pv => new { pv.TenantId, pv.SKU })
-            .IsUnique()
-            .HasFilter("\"IsDeleted\" = false");
-
-        builder.HasIndex(pv => new { pv.TenantId, pv.Barcode })
-            .IsUnique()
-            .HasFilter("\"IsDeleted\" = false AND \"Barcode\" IS NOT NULL");
+        // Case-insensitive active unique indexes on (TenantId, SKU) and (TenantId, Barcode)
+        // are managed via PostgreSQL expression indexes in migration FixDuplicateConstraintsAndIsolation.
 
         builder.HasIndex(pv => new { pv.TenantId, pv.ProductId, pv.CombinationKey })
             .IsUnique()

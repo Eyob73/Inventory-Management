@@ -181,7 +181,18 @@ public class RecurringExpenseService : IRecurringExpenseService
         };
 
         await _recurringRepo.AddAsync(entity, cancellationToken);
-        await _unitOfWork.SaveChangesAsync(cancellationToken);
+        try
+        {
+            await _unitOfWork.SaveChangesAsync(cancellationToken);
+        }
+        catch (DbUpdateException) when (cleanKey != null)
+        {
+            var existing = await _recurringRepo.Query().AsNoTracking()
+                .FirstOrDefaultAsync(r => r.TenantId == tenantId && r.OwnerUserId == ownerUserId && r.IdempotencyKey == cleanKey, cancellationToken);
+            if (existing != null)
+                return (await GetByIdAsync(existing.Id, actor, cancellationToken))!;
+            throw;
+        }
 
         await _audit.LogAsync(tenantId, ownerUserId, "RecurringExpense", entity.Id, ExpenseAuditActions.Created,
             $"Created recurring expense '{entity.Title}' ({entity.Frequency}, {entity.ExpectedAmount:N2})", actor,
@@ -565,6 +576,7 @@ public class RecurringExpenseService : IRecurringExpenseService
             GeneratedExpenseCount = generatedCount,
             MissedPeriodsCount = missed,
             CreatedByName = r.CreatedByName,
+            IdempotencyKey = r.IdempotencyKey,
             CreatedAt = r.CreatedAt,
             UpdatedAt = r.UpdatedAt
         };

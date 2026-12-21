@@ -371,8 +371,7 @@ namespace Inventory_Management.Infrastructure.Migrations
 
                     b.HasKey("Id");
 
-                    b.HasIndex("Email")
-                        .IsUnique();
+                    b.HasIndex("TenantId");
 
                     b.ToTable("Customers");
                 });
@@ -1652,10 +1651,6 @@ namespace Inventory_Management.Infrastructure.Migrations
 
                     b.HasIndex("TenantId");
 
-                    b.HasIndex("TenantId", "Barcode")
-                        .IsUnique()
-                        .HasFilter("\"IsDeleted\" = false AND \"Barcode\" IS NOT NULL");
-
                     b.HasIndex("TenantId", "SKU")
                         .IsUnique()
                         .HasFilter("\"IsDeleted\" = false");
@@ -1753,14 +1748,6 @@ namespace Inventory_Management.Infrastructure.Migrations
                     b.HasIndex("ProductId");
 
                     b.HasIndex("TenantId");
-
-                    b.HasIndex("TenantId", "Barcode")
-                        .IsUnique()
-                        .HasFilter("\"IsDeleted\" = false AND \"Barcode\" IS NOT NULL");
-
-                    b.HasIndex("TenantId", "SKU")
-                        .IsUnique()
-                        .HasFilter("\"IsDeleted\" = false");
 
                     b.HasIndex("TenantId", "ProductId", "CombinationKey")
                         .IsUnique()
@@ -2419,13 +2406,7 @@ namespace Inventory_Management.Infrastructure.Migrations
 
                     b.HasKey("Id");
 
-                    b.HasIndex("Email")
-                        .IsUnique()
-                        .HasFilter("\"Email\" IS NOT NULL AND \"Email\" <> ''");
-
-                    b.HasIndex("PhoneNumber")
-                        .IsUnique()
-                        .HasFilter("\"PhoneNumber\" IS NOT NULL AND \"PhoneNumber\" <> ''");
+                    b.HasIndex("TenantId");
 
                     b.ToTable("Suppliers");
                 });

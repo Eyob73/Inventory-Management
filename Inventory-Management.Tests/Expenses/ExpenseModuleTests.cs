@@ -495,4 +495,89 @@ public class ExpenseModuleTests : IDisposable
         Assert.Equal(500m, (await fx.Db.Sales.FindAsync(sale.Id))!.TotalAmount);
         Assert.Equal(300m, (await fx.Db.Purchases.FindAsync(purchase.Id))!.TotalAmount);
     }
+
+    [Fact]
+    public async Task CustomCategoryAndMethod_RejectCollisionWithSharedDefault_AllowCrossUserSameCustomName()
+    {
+        var dbName = nameof(CustomCategoryAndMethod_RejectCollisionWithSharedDefault_AllowCrossUserSameCustomName);
+        var userA = MakeUser("user-a", "Sales", _tenantA);
+        var userB = MakeUser("user-b", "Sales", _tenantA);
+        var fxA = CreateFixture(dbName, _tenantA, userA.UserId);
+        var fxB = CreateFixture(dbName, _tenantA, userB.UserId);
+
+        // Colliding with shared default "Rent" / "Cash" (case-insensitive) must be rejected
+        await Assert.ThrowsAsync<InvalidOperationException>(() =>
+            fxA.Categories.CreateAsync(new SaveExpenseCategoryDto { Name = "  rent  " }, userA));
+        await Assert.ThrowsAsync<InvalidOperationException>(() =>
+            fxA.Methods.CreateAsync(new SaveExpensePaymentMethodDto { Name = "CASH" }, userA));
+
+        // Same custom name across different users remains allowed independently
+        var catA = await fxA.Categories.CreateAsync(new SaveExpenseCategoryDto { Name = "Team Coffee" }, userA);
+        var catB = await fxB.Categories.CreateAsync(new SaveExpenseCategoryDto { Name = "Team Coffee" }, userB);
+        Assert.NotEqual(catA.Id, catB.Id);
+
+        // Renaming custom category to collide with shared default must be rejected
+        await Assert.ThrowsAsync<InvalidOperationException>(() =>
+            fxA.Categories.UpdateAsync(catA.Id, new SaveExpenseCategoryDto { Name = "Food" }, userA));
+    }
+
+    [Fact]
+    public async Task IdempotentCreate_ReturnsExistingRecordForExpenseRecurringAndBudget()
+    {
+        var user = MakeUser("user-idem", "Admin", _tenantA);
+        var fx = CreateFixture(nameof(IdempotentCreate_ReturnsExistingRecordForExpenseRecurringAndBudget), _tenantA, user.UserId);
+
+        var e1 = await fx.Expenses.CreateAsync(new CreateExpenseDto
+        {
+            Title = "Power Bill",
+            Amount = 420m,
+            ExpenseDate = DateTime.UtcNow.Date,
+            IdempotencyKey = "idem-exp-1"
+        }, user);
+        var e2 = await fx.Expenses.CreateAsync(new CreateExpenseDto
+        {
+            Title = "Power Bill",
+            Amount = 420m,
+            ExpenseDate = DateTime.UtcNow.Date,
+            IdempotencyKey = "idem-exp-1"
+        }, user);
+        Assert.Equal(e1.Id, e2.Id);
+        Assert.Equal("idem-exp-1", e2.IdempotencyKey);
+
+        var r1 = await fx.Recurring.CreateAsync(new SaveRecurringExpenseDto
+        {
+            Title = "Fiber",
+            ExpectedAmount = 1500m,
+            StartDate = DateTime.UtcNow.Date,
+            IdempotencyKey = "idem-rec-1"
+        }, user);
+        var r2 = await fx.Recurring.CreateAsync(new SaveRecurringExpenseDto
+        {
+            Title = "Fiber",
+            ExpectedAmount = 1500m,
+            StartDate = DateTime.UtcNow.Date,
+            IdempotencyKey = "idem-rec-1"
+        }, user);
+        Assert.Equal(r1.Id, r2.Id);
+        Assert.Equal("idem-rec-1", r2.IdempotencyKey);
+
+        var b1 = await fx.Budgets.CreateAsync(new SaveExpenseBudgetDto
+        {
+            Name = "Monthly Cap",
+            Amount = 5000m,
+            StartDate = DateTime.UtcNow.Date,
+            EndDate = DateTime.UtcNow.Date.AddDays(30),
+            IdempotencyKey = "idem-bud-1"
+        }, user);
+        var b2 = await fx.Budgets.CreateAsync(new SaveExpenseBudgetDto
+        {
+            Name = "Monthly Cap",
+            Amount = 5000m,
+            StartDate = DateTime.UtcNow.Date,
+            EndDate = DateTime.UtcNow.Date.AddDays(30),
+            IdempotencyKey = "idem-bud-1"
+        }, user);
+        Assert.Equal(b1.Id, b2.Id);
+        Assert.Equal("idem-bud-1", b2.IdempotencyKey);
+    }
 }

@@ -97,8 +97,10 @@ public class SaleService : ISaleService
         }
 
         Sale? created = null;
-        await _unitOfWork.ExecuteInTransactionAsync(async () =>
+        try
         {
+            await _unitOfWork.ExecuteInTransactionAsync(async () =>
+            {
             var productsDict = new Dictionary<Guid, Product>();
             var variantsDict = new Dictionary<Guid, ProductVariant>();
             var variantRequestedQty = new Dictionary<Guid, int>();
@@ -388,8 +390,25 @@ public class SaleService : ISaleService
                     BottleDepositAmount = x.BottleDepositAmount
                 }).ToList()
             };
-            await _mediator.Send(bottleCmd);
-        });
+                await _mediator.Send(bottleCmd);
+            });
+        }
+        catch (DbUpdateException) when (idempotencyKey != null)
+        {
+            var existing = await _saleRepository.Query()
+                .AsNoTracking()
+                .Include(s => s.SaleItems)
+                    .ThenInclude(si => si.ProductVariant)
+                        .ThenInclude(v => v!.VariantAttributeValues.Where(l => !l.IsDeleted))
+                            .ThenInclude(l => l.VariantAttributeValue!)
+                                .ThenInclude(val => val.VariantAttribute)
+                .Include(s => s.PaymentVerification)
+                    .ThenInclude(pv => pv!.PaymentDestination)
+                .FirstOrDefaultAsync(s => s.IdempotencyKey == idempotencyKey);
+            if (existing != null)
+                return MapToDto(existing, includeCost);
+            throw;
+        }
 
         if (created != null)
         {

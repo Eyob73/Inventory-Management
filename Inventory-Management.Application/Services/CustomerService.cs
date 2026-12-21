@@ -2,6 +2,7 @@ using Inventory_Management.Application.DTOs.Customer;
 using Inventory_Management.Application.Interfaces.Repositories;
 using Inventory_Management.Application.Interfaces.Services;
 using Inventory_Management.Domain.Entities;
+using Microsoft.EntityFrameworkCore;
 
 namespace Inventory_Management.Application.Services;
 
@@ -134,7 +135,14 @@ public class CustomerService : ICustomerService
         };
 
         await _customerRepository.AddAsync(customer);
-        await _unitOfWork.SaveChangesAsync();
+        try
+        {
+            await _unitOfWork.SaveChangesAsync();
+        }
+        catch (DbUpdateException)
+        {
+            throw new ArgumentException("A customer with the same phone number or email address already exists.");
+        }
 
         return new CustomerDto
         {
@@ -188,7 +196,14 @@ public class CustomerService : ICustomerService
         customer.UpdatedAt = DateTime.UtcNow;
 
         await _customerRepository.UpdateAsync(customer);
-        await _unitOfWork.SaveChangesAsync();
+        try
+        {
+            await _unitOfWork.SaveChangesAsync();
+        }
+        catch (DbUpdateException)
+        {
+            throw new ArgumentException("Another customer with the same phone number or email address already exists.");
+        }
 
         var allSales = await _saleRepository.GetAllAsync();
         var cSales = allSales.Where(s => s.CustomerId == customer.Id && s.Status != "Cancelled").ToList();

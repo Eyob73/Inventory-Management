@@ -129,7 +129,14 @@ public class SupplierService : ISupplierService
         };
 
         await _supplierRepository.AddAsync(supplier);
-        await _unitOfWork.SaveChangesAsync();
+        try
+        {
+            await _unitOfWork.SaveChangesAsync();
+        }
+        catch (DbUpdateException)
+        {
+            throw new ArgumentException("A supplier with the same phone number or email address already exists.");
+        }
         return MapToDto(supplier, 0, 0);
     }
 
@@ -152,7 +159,14 @@ public class SupplierService : ISupplierService
         supplier.UpdatedAt = DateTime.UtcNow;
 
         await _supplierRepository.UpdateAsync(supplier);
-        await _unitOfWork.SaveChangesAsync();
+        try
+        {
+            await _unitOfWork.SaveChangesAsync();
+        }
+        catch (DbUpdateException)
+        {
+            throw new ArgumentException("Another supplier with the same phone number or email address already exists.");
+        }
         return MapToDto(supplier, 0, 0);
     }
 

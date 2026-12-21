@@ -166,11 +166,14 @@ public class ExpenseCategoryService : IExpenseCategoryService
         await _seeder.EnsureTenantDefaultsAsync(tenantId, cancellationToken);
 
         var normalized = dto.Name.Trim().ToLowerInvariant();
-        // Check duplicate only within THIS user's own custom categories (users may share identical custom names independently!)
+        // Reject colliding with either THIS user's own customs or a shared system default in this tenant.
+        // Cross-user custom names remain independent (User A "Gym" and User B "Gym" both allowed).
         var exists = await _categoryRepo.Query().AsNoTracking()
-            .AnyAsync(c => c.TenantId == tenantId && c.OwnerUserId == ownerUserId && c.NormalizedName == normalized, cancellationToken);
+            .AnyAsync(c => c.TenantId == tenantId &&
+                           (c.OwnerUserId == ownerUserId || (c.OwnerUserId == null && c.IsSystemDefault)) &&
+                           c.NormalizedName == normalized, cancellationToken);
         if (exists)
-            throw new InvalidOperationException($"You already have an expense category named '{dto.Name.Trim()}'.");
+            throw new InvalidOperationException($"An expense category named '{dto.Name.Trim()}' already exists.");
 
         var maxSort = await _categoryRepo.Query().AsNoTracking()
             .Where(c => c.TenantId == tenantId && (c.OwnerUserId == ownerUserId || c.OwnerUserId == null))
@@ -193,7 +196,14 @@ public class ExpenseCategoryService : IExpenseCategoryService
         };
 
         await _categoryRepo.AddAsync(entity, cancellationToken);
-        await _unitOfWork.SaveChangesAsync(cancellationToken);
+        try
+        {
+            await _unitOfWork.SaveChangesAsync(cancellationToken);
+        }
+        catch (DbUpdateException)
+        {
+            throw new InvalidOperationException($"An expense category named '{entity.Name}' already exists.");
+        }
 
         await _audit.LogAsync(tenantId, ownerUserId, "ExpenseCategory", entity.Id, ExpenseAuditActions.Created,
             $"Created custom expense category '{entity.Name}'", actor, new { entity.Name, entity.Icon, entity.Color, entity.IsActive }, cancellationToken);
@@ -224,9 +234,12 @@ public class ExpenseCategoryService : IExpenseCategoryService
 
         var normalized = dto.Name.Trim().ToLowerInvariant();
         var duplicate = await _categoryRepo.Query().AsNoTracking()
-            .AnyAsync(c => c.TenantId == tenantId && c.OwnerUserId == ownerUserId && c.Id != id && c.NormalizedName == normalized, cancellationToken);
+            .AnyAsync(c => c.TenantId == tenantId &&
+                           c.Id != id &&
+                           (c.OwnerUserId == ownerUserId || (c.OwnerUserId == null && c.IsSystemDefault)) &&
+                           c.NormalizedName == normalized, cancellationToken);
         if (duplicate)
-            throw new InvalidOperationException($"Another of your expense categories is already named '{dto.Name.Trim()}'.");
+            throw new InvalidOperationException($"Another expense category is already named '{dto.Name.Trim()}'.");
 
         var before = new { entity.Name, entity.Description, entity.Icon, entity.Color, entity.IsActive, entity.SortOrder };
 
@@ -239,7 +252,14 @@ public class ExpenseCategoryService : IExpenseCategoryService
         if (dto.SortOrder > 0) entity.SortOrder = dto.SortOrder;
         entity.UpdatedAt = DateTime.UtcNow;
 
-        await _unitOfWork.SaveChangesAsync(cancellationToken);
+        try
+        {
+            await _unitOfWork.SaveChangesAsync(cancellationToken);
+        }
+        catch (DbUpdateException)
+        {
+            throw new InvalidOperationException($"Another expense category is already named '{entity.Name}'.");
+        }
 
         await _audit.LogAsync(tenantId, ownerUserId, "ExpenseCategory", entity.Id, ExpenseAuditActions.Updated,
             $"Updated expense category '{entity.Name}'", actor,
