@@ -207,7 +207,6 @@ public sealed class ExpenseQueryDto
     public decimal? MinAmount { get; set; }
     public decimal? MaxAmount { get; set; }
     public string? VendorName { get; set; }
-    public string? CreatedByUserId { get; set; }
     public Guid? RecurringExpenseId { get; set; }
     public string SortBy { get; set; } = "expenseDate";
     public bool Descending { get; set; } = true;

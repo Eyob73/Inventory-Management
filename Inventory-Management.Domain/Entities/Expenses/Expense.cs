@@ -3,10 +3,11 @@ using Inventory_Management.Domain.Enums;
 
 namespace Inventory_Management.Domain.Entities.Expenses;
 
-public class Expense : IMultiTenant, ISoftDelete
+public class Expense : IMultiTenant, ISoftDelete, IUserOwnedExpenseEntity
 {
     public Guid Id { get; set; } = Guid.NewGuid();
     public Guid? TenantId { get; set; }
+    public string? OwnerUserId { get; set; }
 
     public string Title { get; set; } = string.Empty;
     public string? Description { get; set; }

@@ -41,12 +41,18 @@ public partial class ExpensePaymentMethodService : IExpensePaymentMethodService
         _currentTenant = currentTenant;
     }
 
-    public async Task<List<ExpensePaymentMethodDto>> GetAllAsync(bool includeInactive = true, CancellationToken cancellationToken = default)
+    public async Task<List<ExpensePaymentMethodDto>> GetAllAsync(
+        ExpenseAuthorizationHelper.ExpenseUserContext actor,
+        bool includeInactive = true,
+        CancellationToken cancellationToken = default)
     {
         var tenantId = RequireTenantId();
+        var ownerUserId = ExpenseAuthorizationHelper.RequireOwnerUserId(actor);
         await _seeder.EnsureTenantDefaultsAsync(tenantId, cancellationToken);
 
-        var query = _methodRepo.Query().AsNoTracking().Where(m => m.TenantId == tenantId);
+        var query = _methodRepo.Query().AsNoTracking()
+            .Where(m => m.TenantId == tenantId &&
+                        (m.OwnerUserId == ownerUserId || (m.OwnerUserId == null && m.IsSystemDefault)));
         if (!includeInactive)
             query = query.Where(m => m.IsActive);
 
@@ -56,7 +62,7 @@ public partial class ExpensePaymentMethodService : IExpensePaymentMethodService
             .ToListAsync(cancellationToken);
 
         var stats = await _expenseRepo.Query().AsNoTracking()
-            .Where(e => e.TenantId == tenantId && e.PaymentMethodId != null)
+            .Where(e => e.TenantId == tenantId && e.OwnerUserId == ownerUserId && e.PaymentMethodId != null)
             .GroupBy(e => e.PaymentMethodId!.Value)
             .Select(g => new
             {
@@ -78,7 +84,7 @@ public partial class ExpensePaymentMethodService : IExpensePaymentMethodService
                 Icon = m.Icon,
                 RequiresReference = m.RequiresReference,
                 IsActive = m.IsActive,
-                IsSystemDefault = m.IsSystemDefault,
+                IsSystemDefault = m.IsSystemDefault && m.OwnerUserId == null,
                 SortOrder = m.SortOrder,
                 ExpenseCount = st?.Count ?? 0,
                 TotalAmount = decimal.Round(st?.Total ?? 0m, 2),
@@ -88,15 +94,21 @@ public partial class ExpensePaymentMethodService : IExpensePaymentMethodService
         }).ToList();
     }
 
-    public async Task<ExpensePaymentMethodDto?> GetByIdAsync(Guid id, CancellationToken cancellationToken = default)
+    public async Task<ExpensePaymentMethodDto?> GetByIdAsync(
+        Guid id,
+        ExpenseAuthorizationHelper.ExpenseUserContext actor,
+        CancellationToken cancellationToken = default)
     {
         var tenantId = RequireTenantId();
+        var ownerUserId = ExpenseAuthorizationHelper.RequireOwnerUserId(actor);
         var method = await _methodRepo.Query().AsNoTracking()
-            .FirstOrDefaultAsync(m => m.TenantId == tenantId && m.Id == id, cancellationToken);
+            .FirstOrDefaultAsync(m => m.TenantId == tenantId && m.Id == id &&
+                                      (m.OwnerUserId == ownerUserId || (m.OwnerUserId == null && m.IsSystemDefault)),
+                cancellationToken);
         if (method == null) return null;
 
         var expQuery = _expenseRepo.Query().AsNoTracking()
-            .Where(e => e.TenantId == tenantId && e.PaymentMethodId == id);
+            .Where(e => e.TenantId == tenantId && e.OwnerUserId == ownerUserId && e.PaymentMethodId == id);
         var expCount = await expQuery.CountAsync(cancellationToken);
         var total = await expQuery.Where(e => e.Status == ExpenseStatus.Paid).SumAsync(e => (decimal?)e.Amount, cancellationToken) ?? 0m;
 
@@ -109,7 +121,7 @@ public partial class ExpensePaymentMethodService : IExpensePaymentMethodService
             Icon = method.Icon,
             RequiresReference = method.RequiresReference,
             IsActive = method.IsActive,
-            IsSystemDefault = method.IsSystemDefault,
+            IsSystemDefault = method.IsSystemDefault && method.OwnerUserId == null,
             SortOrder = method.SortOrder,
             ExpenseCount = expCount,
             TotalAmount = decimal.Round(total, 2),
@@ -128,16 +140,17 @@ public partial class ExpensePaymentMethodService : IExpensePaymentMethodService
             throw new ValidationException(validation.Errors);
 
         var tenantId = RequireTenantId();
+        var ownerUserId = ExpenseAuthorizationHelper.RequireOwnerUserId(actor);
         await _seeder.EnsureTenantDefaultsAsync(tenantId, cancellationToken);
 
         var normalized = dto.Name.Trim().ToLowerInvariant();
         var exists = await _methodRepo.Query().AsNoTracking()
-            .AnyAsync(m => m.TenantId == tenantId && m.NormalizedName == normalized, cancellationToken);
+            .AnyAsync(m => m.TenantId == tenantId && m.OwnerUserId == ownerUserId && m.NormalizedName == normalized, cancellationToken);
         if (exists)
-            throw new InvalidOperationException($"Payment method '{dto.Name.Trim()}' already exists.");
+            throw new InvalidOperationException($"You already have a payment method named '{dto.Name.Trim()}'.");
 
         var maxSort = await _methodRepo.Query().AsNoTracking()
-            .Where(m => m.TenantId == tenantId)
+            .Where(m => m.TenantId == tenantId && (m.OwnerUserId == ownerUserId || m.OwnerUserId == null))
             .Select(m => (int?)m.SortOrder)
             .MaxAsync(cancellationToken) ?? 0;
 
@@ -148,6 +161,7 @@ public partial class ExpensePaymentMethodService : IExpensePaymentMethodService
         var entity = new ExpensePaymentMethod
         {
             TenantId = tenantId,
+            OwnerUserId = ownerUserId,
             Name = dto.Name.Trim(),
             NormalizedName = normalized,
             Code = string.IsNullOrWhiteSpace(code) ? $"custom_{Guid.NewGuid():N}"[..16] : code,
@@ -163,10 +177,10 @@ public partial class ExpensePaymentMethodService : IExpensePaymentMethodService
         await _methodRepo.AddAsync(entity, cancellationToken);
         await _unitOfWork.SaveChangesAsync(cancellationToken);
 
-        await _audit.LogAsync(tenantId, "ExpensePaymentMethod", entity.Id, ExpenseAuditActions.Created,
-            $"Created payment method '{entity.Name}'", actor, new { entity.Name, entity.Code, entity.RequiresReference }, cancellationToken);
+        await _audit.LogAsync(tenantId, ownerUserId, "ExpensePaymentMethod", entity.Id, ExpenseAuditActions.Created,
+            $"Created custom payment method '{entity.Name}'", actor, new { entity.Name, entity.Code, entity.RequiresReference }, cancellationToken);
 
-        return (await GetByIdAsync(entity.Id, cancellationToken))!;
+        return (await GetByIdAsync(entity.Id, actor, cancellationToken))!;
     }
 
     public async Task<ExpensePaymentMethodDto?> UpdateAsync(
@@ -180,15 +194,21 @@ public partial class ExpensePaymentMethodService : IExpensePaymentMethodService
             throw new ValidationException(validation.Errors);
 
         var tenantId = RequireTenantId();
+        var ownerUserId = ExpenseAuthorizationHelper.RequireOwnerUserId(actor);
         var entity = await _methodRepo.Query()
             .FirstOrDefaultAsync(m => m.TenantId == tenantId && m.Id == id, cancellationToken);
         if (entity == null) return null;
 
+        if (entity.IsSystemDefault && entity.OwnerUserId == null)
+            throw new UnauthorizedAccessException("Shared default payment methods are read-only.");
+        if (entity.OwnerUserId != ownerUserId)
+            return null;
+
         var normalized = dto.Name.Trim().ToLowerInvariant();
         var duplicate = await _methodRepo.Query().AsNoTracking()
-            .AnyAsync(m => m.TenantId == tenantId && m.Id != id && m.NormalizedName == normalized, cancellationToken);
+            .AnyAsync(m => m.TenantId == tenantId && m.OwnerUserId == ownerUserId && m.Id != id && m.NormalizedName == normalized, cancellationToken);
         if (duplicate)
-            throw new InvalidOperationException($"Another payment method named '{dto.Name.Trim()}' already exists.");
+            throw new InvalidOperationException($"Another of your payment methods is already named '{dto.Name.Trim()}'.");
 
         var before = new { entity.Name, entity.Code, entity.Description, entity.Icon, entity.RequiresReference, entity.IsActive };
 
@@ -204,12 +224,12 @@ public partial class ExpensePaymentMethodService : IExpensePaymentMethodService
 
         await _unitOfWork.SaveChangesAsync(cancellationToken);
 
-        await _audit.LogAsync(tenantId, "ExpensePaymentMethod", entity.Id, ExpenseAuditActions.Updated,
+        await _audit.LogAsync(tenantId, ownerUserId, "ExpensePaymentMethod", entity.Id, ExpenseAuditActions.Updated,
             $"Updated payment method '{entity.Name}'", actor,
             new { before, after = new { entity.Name, entity.Code, entity.Description, entity.Icon, entity.RequiresReference, entity.IsActive } },
             cancellationToken);
 
-        return await GetByIdAsync(entity.Id, cancellationToken);
+        return await GetByIdAsync(entity.Id, actor, cancellationToken);
     }
 
     public async Task<ExpensePaymentMethodDto?> ToggleActiveAsync(
@@ -218,19 +238,25 @@ public partial class ExpensePaymentMethodService : IExpensePaymentMethodService
         CancellationToken cancellationToken = default)
     {
         var tenantId = RequireTenantId();
+        var ownerUserId = ExpenseAuthorizationHelper.RequireOwnerUserId(actor);
         var entity = await _methodRepo.Query()
             .FirstOrDefaultAsync(m => m.TenantId == tenantId && m.Id == id, cancellationToken);
         if (entity == null) return null;
+
+        if (entity.IsSystemDefault && entity.OwnerUserId == null)
+            throw new UnauthorizedAccessException("Shared default payment methods cannot be deactivated.");
+        if (entity.OwnerUserId != ownerUserId)
+            return null;
 
         entity.IsActive = !entity.IsActive;
         entity.UpdatedAt = DateTime.UtcNow;
         await _unitOfWork.SaveChangesAsync(cancellationToken);
 
         var action = entity.IsActive ? ExpenseAuditActions.Activated : ExpenseAuditActions.Deactivated;
-        await _audit.LogAsync(tenantId, "ExpensePaymentMethod", entity.Id, action,
+        await _audit.LogAsync(tenantId, ownerUserId, "ExpensePaymentMethod", entity.Id, action,
             $"{action} payment method '{entity.Name}'", actor, new { entity.IsActive }, cancellationToken);
 
-        return await GetByIdAsync(entity.Id, cancellationToken);
+        return await GetByIdAsync(entity.Id, actor, cancellationToken);
     }
 
     public async Task<bool> DeleteAsync(
@@ -239,14 +265,20 @@ public partial class ExpensePaymentMethodService : IExpensePaymentMethodService
         CancellationToken cancellationToken = default)
     {
         var tenantId = RequireTenantId();
+        var ownerUserId = ExpenseAuthorizationHelper.RequireOwnerUserId(actor);
         var entity = await _methodRepo.Query()
             .FirstOrDefaultAsync(m => m.TenantId == tenantId && m.Id == id, cancellationToken);
         if (entity == null) return false;
 
+        if (entity.IsSystemDefault && entity.OwnerUserId == null)
+            throw new UnauthorizedAccessException("Shared default payment methods cannot be deleted.");
+        if (entity.OwnerUserId != ownerUserId)
+            return false;
+
         var usedInExpenses = await _expenseRepo.Query().AsNoTracking()
-            .AnyAsync(e => e.TenantId == tenantId && e.PaymentMethodId == id, cancellationToken);
+            .AnyAsync(e => e.TenantId == tenantId && e.OwnerUserId == ownerUserId && e.PaymentMethodId == id, cancellationToken);
         var usedInRecurring = await _recurringRepo.Query().AsNoTracking()
-            .AnyAsync(r => r.TenantId == tenantId && r.PaymentMethodId == id, cancellationToken);
+            .AnyAsync(r => r.TenantId == tenantId && r.OwnerUserId == ownerUserId && r.PaymentMethodId == id, cancellationToken);
 
         if (usedInExpenses || usedInRecurring)
         {
@@ -257,7 +289,7 @@ public partial class ExpensePaymentMethodService : IExpensePaymentMethodService
         await _methodRepo.SoftDeleteAsync(entity.Id, cancellationToken);
         await _unitOfWork.SaveChangesAsync(cancellationToken);
 
-        await _audit.LogAsync(tenantId, "ExpensePaymentMethod", entity.Id, ExpenseAuditActions.Deleted,
+        await _audit.LogAsync(tenantId, ownerUserId, "ExpensePaymentMethod", entity.Id, ExpenseAuditActions.Deleted,
             $"Archived payment method '{entity.Name}'", actor, new { entity.Name }, cancellationToken);
 
         return true;
@@ -273,4 +305,3 @@ public partial class ExpensePaymentMethodService : IExpensePaymentMethodService
     [GeneratedRegex("[^a-z0-9]+")]
     private static partial Regex NonAlphaNumRegex();
 }
-

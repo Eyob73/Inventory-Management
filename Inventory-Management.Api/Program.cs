@@ -131,6 +131,8 @@ builder.Services.AddSingleton<IBackgroundTaskQueue, Inventory_Management.Infrast
 builder.Services.AddHostedService<Inventory_Management.Api.Services.BackgroundWorkerService>();
 
 // Independent Expense Tracking & Management Module
+builder.Services.AddScoped<Inventory_Management.Application.Interfaces.Services.Expenses.ICurrentExpenseOwner,
+    Inventory_Management.Application.Interfaces.Services.Expenses.CurrentExpenseOwner>();
 builder.Services.AddScoped(typeof(Inventory_Management.Application.Interfaces.Repositories.Expenses.IExpenseRepository<>),
     typeof(Inventory_Management.Infrastructure.Persistence.Repositories.Expenses.ExpenseRepository<>));
 builder.Services.AddScoped<Inventory_Management.Application.Interfaces.Repositories.Expenses.IExpenseUnitOfWork,
@@ -310,6 +312,7 @@ app.UseCors("AllowAngular");
 app.UseAuthentication();
 
 app.UseMiddleware<TenantResolverMiddleware>();
+app.UseMiddleware<ExpenseOwnerMiddleware>();
 
 app.Use(async (context, next) =>
 {

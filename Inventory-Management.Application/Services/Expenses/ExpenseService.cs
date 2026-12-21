@@ -63,19 +63,16 @@ public class ExpenseService : IExpenseService
         CancellationToken cancellationToken = default)
     {
         var tenantId = RequireTenantId();
+        var ownerUserId = ExpenseAuthorizationHelper.RequireOwnerUserId(actor);
         var (startUtc, endUtc) = ExpenseDateRangeHelper.ResolveRange(query.DateRange, query.StartDate, query.EndDate);
 
+        // STRICT (TenantId, OwnerUserId) isolation — applies to EVERY role including Admin & Manager
         var q = _expenseRepo.Query().AsNoTracking()
             .Include(e => e.Category)
             .Include(e => e.PaymentMethod)
             .Include(e => e.RecurringExpense)
             .Include(e => e.Attachments)
-            .Where(e => e.TenantId == tenantId);
-
-        if (actor.IsSalesOnly)
-            q = q.Where(e => e.CreatedByUserId == actor.UserId);
-        else if (!string.IsNullOrWhiteSpace(query.CreatedByUserId))
-            q = q.Where(e => e.CreatedByUserId == query.CreatedByUserId);
+            .Where(e => e.TenantId == tenantId && e.OwnerUserId == ownerUserId);
 
         if (!string.IsNullOrWhiteSpace(query.Search))
         {
@@ -155,18 +152,15 @@ public class ExpenseService : IExpenseService
         CancellationToken cancellationToken = default)
     {
         var tenantId = RequireTenantId();
+        var ownerUserId = ExpenseAuthorizationHelper.RequireOwnerUserId(actor);
         var entity = await _expenseRepo.Query().AsNoTracking()
             .Include(e => e.Category)
             .Include(e => e.PaymentMethod)
             .Include(e => e.RecurringExpense)
             .Include(e => e.Attachments)
-            .FirstOrDefaultAsync(e => e.TenantId == tenantId && e.Id == id, cancellationToken);
+            .FirstOrDefaultAsync(e => e.TenantId == tenantId && e.OwnerUserId == ownerUserId && e.Id == id, cancellationToken);
 
-        if (entity == null) return null;
-        if (actor.IsSalesOnly && entity.CreatedByUserId != actor.UserId)
-            throw new UnauthorizedAccessException("You do not have permission to view this expense.");
-
-        return MapExpense(entity);
+        return entity == null ? null : MapExpense(entity);
     }
 
     public async Task<ExpenseDto> CreateAsync(
@@ -179,9 +173,9 @@ public class ExpenseService : IExpenseService
             throw new ValidationException(validation.Errors);
 
         var tenantId = RequireTenantId();
+        var ownerUserId = ExpenseAuthorizationHelper.RequireOwnerUserId(actor);
         await _seeder.EnsureTenantDefaultsAsync(tenantId, cancellationToken);
 
-        // Idempotency check (safe retries & offline sync deduplication)
         var cleanKey = string.IsNullOrWhiteSpace(dto.IdempotencyKey) ? null : dto.IdempotencyKey.Trim();
         if (cleanKey != null)
         {
@@ -190,27 +184,29 @@ public class ExpenseService : IExpenseService
                 .Include(e => e.PaymentMethod)
                 .Include(e => e.RecurringExpense)
                 .Include(e => e.Attachments)
-                .FirstOrDefaultAsync(e => e.TenantId == tenantId && e.IdempotencyKey == cleanKey, cancellationToken);
+                .FirstOrDefaultAsync(e => e.TenantId == tenantId && e.OwnerUserId == ownerUserId && e.IdempotencyKey == cleanKey, cancellationToken);
             if (existing != null)
                 return MapExpense(existing);
         }
 
         var settings = await _settingsRepo.Query().AsNoTracking()
-            .FirstOrDefaultAsync(s => s.TenantId == tenantId, cancellationToken);
+            .FirstOrDefaultAsync(s => s.TenantId == tenantId && s.OwnerUserId == ownerUserId, cancellationToken);
 
         if (settings?.RequireCategory == true && !dto.CategoryId.HasValue)
-            throw new ArgumentException("An expense category is required by your organization's settings.");
+            throw new ArgumentException("An expense category is required by your settings.");
         if (settings?.RequirePaymentMethod == true && !dto.PaymentMethodId.HasValue)
-            throw new ArgumentException("A payment method is required by your organization's settings.");
+            throw new ArgumentException("A payment method is required by your settings.");
 
-        await ValidateReferencesAsync(tenantId, dto.CategoryId, dto.PaymentMethodId, cancellationToken);
+        await ValidateReferencesAsync(tenantId, ownerUserId, dto.CategoryId, dto.PaymentMethodId, cancellationToken);
 
         var expenseDate = NormalizeUtc(dto.ExpenseDate);
         var now = DateTime.UtcNow;
 
+        // OwnerUserId is ALWAYS derived from server-side authenticated claims — never from client payloads!
         var entity = new Expense
         {
             TenantId = tenantId,
+            OwnerUserId = ownerUserId,
             Title = dto.Title.Trim(),
             Description = dto.Description?.Trim(),
             CategoryId = dto.CategoryId,
@@ -224,7 +220,7 @@ public class ExpenseService : IExpenseService
             Status = dto.Status,
             PaidAt = dto.Status == ExpenseStatus.Paid ? expenseDate : null,
             IdempotencyKey = cleanKey,
-            CreatedByUserId = actor.UserId,
+            CreatedByUserId = ownerUserId,
             CreatedByName = actor.DisplayName,
             CreatedAt = now
         };
@@ -234,7 +230,7 @@ public class ExpenseService : IExpenseService
             await _expenseRepo.AddAsync(entity, ct);
             await _unitOfWork.SaveChangesAsync(ct);
 
-            await _audit.LogAsync(tenantId, "Expense", entity.Id, ExpenseAuditActions.Created,
+            await _audit.LogAsync(tenantId, ownerUserId, "Expense", entity.Id, ExpenseAuditActions.Created,
                 $"Recorded expense '{entity.Title}' for {entity.Amount:N2}", actor,
                 new
                 {
@@ -261,18 +257,19 @@ public class ExpenseService : IExpenseService
             throw new ValidationException(validation.Errors);
 
         var tenantId = RequireTenantId();
+        var ownerUserId = ExpenseAuthorizationHelper.RequireOwnerUserId(actor);
         var entity = await _expenseRepo.Query()
-            .FirstOrDefaultAsync(e => e.TenantId == tenantId && e.Id == id, cancellationToken);
+            .FirstOrDefaultAsync(e => e.TenantId == tenantId && e.OwnerUserId == ownerUserId && e.Id == id, cancellationToken);
         if (entity == null) return null;
 
         var settings = await _settingsRepo.Query().AsNoTracking()
-            .FirstOrDefaultAsync(s => s.TenantId == tenantId, cancellationToken);
+            .FirstOrDefaultAsync(s => s.TenantId == tenantId && s.OwnerUserId == ownerUserId, cancellationToken);
         if (settings?.RequireCategory == true && !dto.CategoryId.HasValue)
-            throw new ArgumentException("An expense category is required by your organization's settings.");
+            throw new ArgumentException("An expense category is required by your settings.");
         if (settings?.RequirePaymentMethod == true && !dto.PaymentMethodId.HasValue)
-            throw new ArgumentException("A payment method is required by your organization's settings.");
+            throw new ArgumentException("A payment method is required by your settings.");
 
-        await ValidateReferencesAsync(tenantId, dto.CategoryId, dto.PaymentMethodId, cancellationToken);
+        await ValidateReferencesAsync(tenantId, ownerUserId, dto.CategoryId, dto.PaymentMethodId, cancellationToken);
 
         var before = new
         {
@@ -302,14 +299,14 @@ public class ExpenseService : IExpenseService
         entity.Notes = dto.Notes?.Trim();
         entity.Status = dto.Status;
         entity.PaidAt = dto.Status == ExpenseStatus.Paid ? (entity.PaidAt ?? expenseDate) : null;
-        entity.UpdatedByUserId = actor.UserId;
+        entity.UpdatedByUserId = ownerUserId;
         entity.UpdatedByName = actor.DisplayName;
         entity.UpdatedAt = DateTime.UtcNow;
 
         await _unitOfWork.ExecuteInTransactionAsync(async ct =>
         {
             await _unitOfWork.SaveChangesAsync(ct);
-            await _audit.LogAsync(tenantId, "Expense", entity.Id, ExpenseAuditActions.Updated,
+            await _audit.LogAsync(tenantId, ownerUserId, "Expense", entity.Id, ExpenseAuditActions.Updated,
                 $"Updated expense '{entity.Title}' ({entity.Amount:N2})", actor,
                 new
                 {
@@ -340,15 +337,16 @@ public class ExpenseService : IExpenseService
         CancellationToken cancellationToken = default)
     {
         var tenantId = RequireTenantId();
+        var ownerUserId = ExpenseAuthorizationHelper.RequireOwnerUserId(actor);
         var entity = await _expenseRepo.Query()
-            .FirstOrDefaultAsync(e => e.TenantId == tenantId && e.Id == id, cancellationToken);
+            .FirstOrDefaultAsync(e => e.TenantId == tenantId && e.OwnerUserId == ownerUserId && e.Id == id, cancellationToken);
         if (entity == null) return false;
 
         await _unitOfWork.ExecuteInTransactionAsync(async ct =>
         {
             await _expenseRepo.SoftDeleteAsync(entity.Id, ct);
             await _unitOfWork.SaveChangesAsync(ct);
-            await _audit.LogAsync(tenantId, "Expense", entity.Id, ExpenseAuditActions.Deleted,
+            await _audit.LogAsync(tenantId, ownerUserId, "Expense", entity.Id, ExpenseAuditActions.Deleted,
                 $"Deleted expense '{entity.Title}' ({entity.Amount:N2})", actor,
                 new { entity.Title, entity.Amount, entity.ExpenseDate, entity.CategoryId }, ct);
         }, cancellationToken);
@@ -363,26 +361,27 @@ public class ExpenseService : IExpenseService
         CancellationToken cancellationToken = default)
     {
         var tenantId = RequireTenantId();
+        var ownerUserId = ExpenseAuthorizationHelper.RequireOwnerUserId(actor);
         var entity = await _expenseRepo.Query()
-            .FirstOrDefaultAsync(e => e.TenantId == tenantId && e.Id == id, cancellationToken);
+            .FirstOrDefaultAsync(e => e.TenantId == tenantId && e.OwnerUserId == ownerUserId && e.Id == id, cancellationToken);
         if (entity == null) return null;
 
         if (dto.PaymentMethodId.HasValue)
-            await ValidateReferencesAsync(tenantId, null, dto.PaymentMethodId, cancellationToken);
+            await ValidateReferencesAsync(tenantId, ownerUserId, null, dto.PaymentMethodId, cancellationToken);
 
         entity.Status = ExpenseStatus.Paid;
         entity.PaidAt = dto.PaidAt.HasValue ? NormalizeUtc(dto.PaidAt.Value) : DateTime.UtcNow;
         if (dto.PaymentMethodId.HasValue) entity.PaymentMethodId = dto.PaymentMethodId;
         if (!string.IsNullOrWhiteSpace(dto.PaymentReference)) entity.PaymentReference = dto.PaymentReference.Trim();
         if (!string.IsNullOrWhiteSpace(dto.Notes)) entity.Notes = dto.Notes.Trim();
-        entity.UpdatedByUserId = actor.UserId;
+        entity.UpdatedByUserId = ownerUserId;
         entity.UpdatedByName = actor.DisplayName;
         entity.UpdatedAt = DateTime.UtcNow;
 
         await _unitOfWork.ExecuteInTransactionAsync(async ct =>
         {
             await _unitOfWork.SaveChangesAsync(ct);
-            await _audit.LogAsync(tenantId, "Expense", entity.Id, ExpenseAuditActions.MarkedPaid,
+            await _audit.LogAsync(tenantId, ownerUserId, "Expense", entity.Id, ExpenseAuditActions.MarkedPaid,
                 $"Marked expense '{entity.Title}' ({entity.Amount:N2}) as Paid", actor,
                 new { entity.PaidAt, entity.PaymentMethodId, entity.PaymentReference }, ct);
         }, cancellationToken);
@@ -398,6 +397,7 @@ public class ExpenseService : IExpenseService
         CancellationToken cancellationToken = default)
     {
         var tenantId = RequireTenantId();
+        var ownerUserId = ExpenseAuthorizationHelper.RequireOwnerUserId(actor);
         await _seeder.EnsureTenantDefaultsAsync(tenantId, cancellationToken);
 
         var now = DateTime.UtcNow;
@@ -419,10 +419,7 @@ public class ExpenseService : IExpenseService
             .Include(e => e.PaymentMethod)
             .Include(e => e.RecurringExpense)
             .Include(e => e.Attachments)
-            .Where(e => e.TenantId == tenantId);
-
-        if (actor.IsSalesOnly)
-            baseQuery = baseQuery.Where(e => e.CreatedByUserId == actor.UserId);
+            .Where(e => e.TenantId == tenantId && e.OwnerUserId == ownerUserId);
 
         var paidQuery = baseQuery.Where(e => e.Status == ExpenseStatus.Paid);
 
@@ -452,10 +449,8 @@ public class ExpenseService : IExpenseService
         var unpaidCount = await unpaidQuery.CountAsync(cancellationToken);
         var unpaidAmount = await unpaidQuery.SumAsync(e => (decimal?)e.Amount, cancellationToken) ?? 0m;
 
-        var activeRecurringCount = actor.IsSalesOnly
-            ? 0
-            : await _recurringRepo.Query().AsNoTracking()
-                .CountAsync(r => r.TenantId == tenantId && r.Status == RecurringExpenseStatus.Active, cancellationToken);
+        var activeRecurringCount = await _recurringRepo.Query().AsNoTracking()
+            .CountAsync(r => r.TenantId == tenantId && r.OwnerUserId == ownerUserId && r.Status == RecurringExpenseStatus.Active, cancellationToken);
 
         var categoryBreakdown = rangePaid
             .GroupBy(e => new
@@ -497,7 +492,6 @@ public class ExpenseService : IExpenseService
             .OrderByDescending(x => x.Amount)
             .ToList();
 
-        // Last 12 months trend
         var twelveMonthsStart = new DateTime(now.Year, now.Month, 1, 0, 0, 0, DateTimeKind.Utc).AddMonths(-11);
         var trendExpenses = await paidQuery
             .Where(e => e.ExpenseDate >= twelveMonthsStart && e.ExpenseDate <= monthEnd)
@@ -526,14 +520,9 @@ public class ExpenseService : IExpenseService
             .ToListAsync(cancellationToken);
 
         var settings = await _settingsRepo.Query().AsNoTracking()
-            .FirstOrDefaultAsync(s => s.TenantId == tenantId, cancellationToken);
+            .FirstOrDefaultAsync(s => s.TenantId == tenantId && s.OwnerUserId == ownerUserId, cancellationToken);
 
-        var budgetAlerts = new List<ExpenseBudgetDto>();
-        if (!actor.IsSalesOnly)
-        {
-            var budgetSummary = await _budgetService.GetSummaryAsync(now, cancellationToken);
-            budgetAlerts = budgetSummary.Alerts;
-        }
+        var budgetSummary = await _budgetService.GetSummaryAsync(actor, now, cancellationToken);
 
         return new ExpenseDashboardDto
         {
@@ -559,7 +548,7 @@ public class ExpenseService : IExpenseService
             MonthlyTrends = monthlyTrends,
             CategoryDistribution = categoryBreakdown,
             PaymentMethodDistribution = methodBreakdown,
-            BudgetAlerts = budgetAlerts
+            BudgetAlerts = budgetSummary.Alerts
         };
     }
 
@@ -570,30 +559,29 @@ public class ExpenseService : IExpenseService
         CancellationToken cancellationToken = default)
     {
         var tenantId = RequireTenantId();
+        var ownerUserId = ExpenseAuthorizationHelper.RequireOwnerUserId(actor);
         var expense = await _expenseRepo.Query()
-            .FirstOrDefaultAsync(e => e.TenantId == tenantId && e.Id == expenseId, cancellationToken)
+            .FirstOrDefaultAsync(e => e.TenantId == tenantId && e.OwnerUserId == ownerUserId && e.Id == expenseId, cancellationToken)
             ?? throw new KeyNotFoundException("Expense not found.");
 
-        if (actor.IsSalesOnly && expense.CreatedByUserId != actor.UserId)
-            throw new UnauthorizedAccessException("You do not have permission to attach files to this expense.");
-
         var settings = await _settingsRepo.Query().AsNoTracking()
-            .FirstOrDefaultAsync(s => s.TenantId == tenantId, cancellationToken);
+            .FirstOrDefaultAsync(s => s.TenantId == tenantId && s.OwnerUserId == ownerUserId, cancellationToken);
         var maxMb = settings?.MaxAttachmentSizeMb ?? 10;
 
-        var stored = await _storage.SaveAsync(tenantId, file, maxMb, cancellationToken);
+        var stored = await _storage.SaveAsync(tenantId, ownerUserId, file, maxMb, cancellationToken);
 
         var attachment = new ExpenseAttachment
         {
             TenantId = tenantId,
-            ExpenseId = expenseId,
+            OwnerUserId = ownerUserId,
+            ExpenseId = expense.Id,
             FileName = stored.FileName,
             OriginalFileName = stored.OriginalFileName,
             ContentType = stored.ContentType,
             FileSizeBytes = stored.FileSizeBytes,
             StorageProvider = stored.StorageProvider,
             StoragePath = stored.StoragePath,
-            UploadedByUserId = actor.UserId,
+            UploadedByUserId = ownerUserId,
             UploadedByName = actor.DisplayName,
             UploadedAt = DateTime.UtcNow
         };
@@ -601,7 +589,7 @@ public class ExpenseService : IExpenseService
         await _attachmentRepo.AddAsync(attachment, cancellationToken);
         await _unitOfWork.SaveChangesAsync(cancellationToken);
 
-        await _audit.LogAsync(tenantId, "Expense", expenseId, ExpenseAuditActions.AttachmentUploaded,
+        await _audit.LogAsync(tenantId, ownerUserId, "Expense", expenseId, ExpenseAuditActions.AttachmentUploaded,
             $"Uploaded receipt '{attachment.OriginalFileName}'", actor,
             new { attachment.Id, attachment.OriginalFileName, attachment.FileSizeBytes }, cancellationToken);
 
@@ -614,15 +602,13 @@ public class ExpenseService : IExpenseService
         CancellationToken cancellationToken = default)
     {
         var tenantId = RequireTenantId();
+        var ownerUserId = ExpenseAuthorizationHelper.RequireOwnerUserId(actor);
         var expense = await _expenseRepo.Query().AsNoTracking()
-            .FirstOrDefaultAsync(e => e.TenantId == tenantId && e.Id == expenseId, cancellationToken);
+            .FirstOrDefaultAsync(e => e.TenantId == tenantId && e.OwnerUserId == ownerUserId && e.Id == expenseId, cancellationToken);
         if (expense == null) return [];
 
-        if (actor.IsSalesOnly && expense.CreatedByUserId != actor.UserId)
-            throw new UnauthorizedAccessException("You do not have permission to view attachments for this expense.");
-
         var list = await _attachmentRepo.Query().AsNoTracking()
-            .Where(a => a.TenantId == tenantId && a.ExpenseId == expenseId)
+            .Where(a => a.TenantId == tenantId && a.OwnerUserId == ownerUserId && a.ExpenseId == expenseId)
             .OrderByDescending(a => a.UploadedAt)
             .ToListAsync(cancellationToken);
 
@@ -636,16 +622,20 @@ public class ExpenseService : IExpenseService
         CancellationToken cancellationToken = default)
     {
         var tenantId = RequireTenantId();
+        var ownerUserId = ExpenseAuthorizationHelper.RequireOwnerUserId(actor);
         var attachment = await _attachmentRepo.Query().AsNoTracking()
             .Include(a => a.Expense)
-            .FirstOrDefaultAsync(a => a.TenantId == tenantId && a.ExpenseId == expenseId && a.Id == attachmentId, cancellationToken);
+            .FirstOrDefaultAsync(a =>
+                a.TenantId == tenantId &&
+                a.OwnerUserId == ownerUserId &&
+                a.Expense.OwnerUserId == ownerUserId &&
+                a.ExpenseId == expenseId &&
+                a.Id == attachmentId, cancellationToken);
         if (attachment == null) return null;
-
-        if (actor.IsSalesOnly && attachment.Expense.CreatedByUserId != actor.UserId)
-            throw new UnauthorizedAccessException("You do not have permission to download this receipt.");
 
         return await _storage.OpenReadAsync(
             tenantId,
+            ownerUserId,
             attachment.StorageProvider,
             attachment.StoragePath,
             attachment.OriginalFileName,
@@ -660,37 +650,48 @@ public class ExpenseService : IExpenseService
         CancellationToken cancellationToken = default)
     {
         var tenantId = RequireTenantId();
+        var ownerUserId = ExpenseAuthorizationHelper.RequireOwnerUserId(actor);
         var attachment = await _attachmentRepo.Query()
-            .FirstOrDefaultAsync(a => a.TenantId == tenantId && a.ExpenseId == expenseId && a.Id == attachmentId, cancellationToken);
+            .Include(a => a.Expense)
+            .FirstOrDefaultAsync(a =>
+                a.TenantId == tenantId &&
+                a.OwnerUserId == ownerUserId &&
+                a.Expense.OwnerUserId == ownerUserId &&
+                a.ExpenseId == expenseId &&
+                a.Id == attachmentId, cancellationToken);
         if (attachment == null) return false;
 
         await _attachmentRepo.SoftDeleteAsync(attachment.Id, cancellationToken);
         await _unitOfWork.SaveChangesAsync(cancellationToken);
         await _storage.DeleteAsync(attachment.StorageProvider, attachment.StoragePath, cancellationToken);
 
-        await _audit.LogAsync(tenantId, "Expense", expenseId, ExpenseAuditActions.AttachmentDeleted,
+        await _audit.LogAsync(tenantId, ownerUserId, "Expense", expenseId, ExpenseAuditActions.AttachmentDeleted,
             $"Removed receipt '{attachment.OriginalFileName}'", actor,
             new { attachment.Id, attachment.OriginalFileName }, cancellationToken);
 
         return true;
     }
 
-    private async Task ValidateReferencesAsync(Guid tenantId, Guid? categoryId, Guid? paymentMethodId, CancellationToken ct)
+    private async Task ValidateReferencesAsync(Guid tenantId, string ownerUserId, Guid? categoryId, Guid? paymentMethodId, CancellationToken ct)
     {
         if (categoryId.HasValue)
         {
-            var catExists = await _categoryRepo.Query().AsNoTracking()
-                .AnyAsync(c => c.TenantId == tenantId && c.Id == categoryId.Value, ct);
-            if (!catExists)
-                throw new ArgumentException("Selected expense category was not found.");
+            var catAllowed = await _categoryRepo.Query().AsNoTracking()
+                .AnyAsync(c => c.TenantId == tenantId &&
+                               c.Id == categoryId.Value &&
+                               (c.OwnerUserId == ownerUserId || (c.OwnerUserId == null && c.IsSystemDefault)), ct);
+            if (!catAllowed)
+                throw new ArgumentException("Selected expense category was not found or belongs to another user.");
         }
 
         if (paymentMethodId.HasValue)
         {
-            var methodExists = await _methodRepo.Query().AsNoTracking()
-                .AnyAsync(m => m.TenantId == tenantId && m.Id == paymentMethodId.Value, ct);
-            if (!methodExists)
-                throw new ArgumentException("Selected payment method was not found.");
+            var methodAllowed = await _methodRepo.Query().AsNoTracking()
+                .AnyAsync(m => m.TenantId == tenantId &&
+                               m.Id == paymentMethodId.Value &&
+                               (m.OwnerUserId == ownerUserId || (m.OwnerUserId == null && m.IsSystemDefault)), ct);
+            if (!methodAllowed)
+                throw new ArgumentException("Selected payment method was not found or belongs to another user.");
         }
     }
 
@@ -732,7 +733,7 @@ public class ExpenseService : IExpenseService
         RecurringExpenseTitle = e.RecurringExpense?.Title,
         RecurringPeriodKey = e.RecurringPeriodKey,
         IdempotencyKey = e.IdempotencyKey,
-        CreatedByUserId = e.CreatedByUserId,
+        CreatedByUserId = e.OwnerUserId ?? e.CreatedByUserId,
         CreatedByName = e.CreatedByName,
         UpdatedByName = e.UpdatedByName,
         CreatedAt = e.CreatedAt,
@@ -753,4 +754,3 @@ public class ExpenseService : IExpenseService
         UploadedAt = a.UploadedAt
     };
 }
-

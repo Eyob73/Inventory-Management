@@ -33,6 +33,7 @@ public class ExpenseAuditService : IExpenseAuditService
 
     public async Task LogAsync(
         Guid tenantId,
+        string? ownerUserId,
         string entityType,
         Guid entityId,
         string action,
@@ -41,15 +42,20 @@ public class ExpenseAuditService : IExpenseAuditService
         object? changes = null,
         CancellationToken cancellationToken = default)
     {
+        var effectiveOwner = !string.IsNullOrWhiteSpace(ownerUserId)
+            ? ownerUserId.Trim()
+            : actor?.UserId?.Trim();
+
         var log = new ExpenseAuditLog
         {
             TenantId = tenantId,
+            OwnerUserId = string.IsNullOrWhiteSpace(effectiveOwner) ? null : effectiveOwner,
             EntityType = entityType,
             EntityId = entityId,
             Action = action,
             Summary = summary.Length > 500 ? summary[..500] : summary,
             ChangesJson = changes != null ? JsonSerializer.Serialize(changes, JsonOptions) : null,
-            PerformedByUserId = actor?.UserId ?? "system",
+            PerformedByUserId = actor?.UserId ?? effectiveOwner ?? "system",
             PerformedByName = actor?.DisplayName ?? "System Scheduler",
             PerformedByRole = actor?.PrimaryRole ?? "System",
             TimestampUtc = DateTime.UtcNow
@@ -60,6 +66,7 @@ public class ExpenseAuditService : IExpenseAuditService
     }
 
     public async Task<PagedExpenseResult<ExpenseAuditLogDto>> GetLogsAsync(
+        ExpenseAuthorizationHelper.ExpenseUserContext actor,
         string? entityType = null,
         Guid? entityId = null,
         DateTime? startDate = null,
@@ -69,7 +76,10 @@ public class ExpenseAuditService : IExpenseAuditService
         CancellationToken cancellationToken = default)
     {
         var tenantId = RequireTenantId();
-        var query = _auditRepo.Query().AsNoTracking().Where(l => l.TenantId == tenantId);
+        var ownerUserId = ExpenseAuthorizationHelper.RequireOwnerUserId(actor);
+
+        var query = _auditRepo.Query().AsNoTracking()
+            .Where(l => l.TenantId == tenantId && l.OwnerUserId == ownerUserId);
 
         if (!string.IsNullOrWhiteSpace(entityType))
             query = query.Where(l => l.EntityType == entityType);
@@ -118,4 +128,3 @@ public class ExpenseAuditService : IExpenseAuditService
         return _currentTenant.TenantId.Value;
     }
 }
-

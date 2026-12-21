@@ -2,10 +2,11 @@ using Inventory_Management.Domain.Common;
 
 namespace Inventory_Management.Domain.Entities.Expenses;
 
-public class ExpenseCategory : IMultiTenant, ISoftDelete
+public class ExpenseCategory : IMultiTenant, ISoftDelete, IUserOwnedExpenseEntity
 {
     public Guid Id { get; set; } = Guid.NewGuid();
     public Guid? TenantId { get; set; }
+    public string? OwnerUserId { get; set; }
 
     public string Name { get; set; } = string.Empty;
     public string NormalizedName { get; set; } = string.Empty;

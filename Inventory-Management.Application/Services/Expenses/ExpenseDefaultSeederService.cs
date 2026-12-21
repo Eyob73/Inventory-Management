@@ -67,13 +67,14 @@ public class ExpenseDefaultSeederService : IExpenseDefaultSeederService
 
         var anyCategory = await _categoryRepo.Query()
             .IgnoreQueryFilters()
-            .AnyAsync(c => c.TenantId == tenantId, cancellationToken);
+            .AnyAsync(c => c.TenantId == tenantId && c.OwnerUserId == null && c.IsSystemDefault, cancellationToken);
 
         if (!anyCategory)
         {
             var categories = DefaultCategories.Select(c => new ExpenseCategory
             {
                 TenantId = tenantId,
+                OwnerUserId = null, // Shared read-only default
                 Name = c.Name,
                 NormalizedName = c.Name.Trim().ToLowerInvariant(),
                 Description = c.Description,
@@ -90,13 +91,14 @@ public class ExpenseDefaultSeederService : IExpenseDefaultSeederService
 
         var anyMethod = await _paymentMethodRepo.Query()
             .IgnoreQueryFilters()
-            .AnyAsync(m => m.TenantId == tenantId, cancellationToken);
+            .AnyAsync(m => m.TenantId == tenantId && m.OwnerUserId == null && m.IsSystemDefault, cancellationToken);
 
         if (!anyMethod)
         {
             var methods = DefaultPaymentMethods.Select(m => new ExpensePaymentMethod
             {
                 TenantId = tenantId,
+                OwnerUserId = null, // Shared read-only default
                 Name = m.Name,
                 NormalizedName = m.Name.Trim().ToLowerInvariant(),
                 Code = m.Code,
@@ -109,29 +111,6 @@ public class ExpenseDefaultSeederService : IExpenseDefaultSeederService
                 CreatedAt = now
             });
             await _paymentMethodRepo.AddRangeAsync(methods, cancellationToken);
-            hasChanges = true;
-        }
-
-        var anySettings = await _settingsRepo.Query()
-            .IgnoreQueryFilters()
-            .AnyAsync(s => s.TenantId == tenantId, cancellationToken);
-
-        if (!anySettings)
-        {
-            await _settingsRepo.AddAsync(new ExpenseSettings
-            {
-                TenantId = tenantId,
-                CurrencyCode = "ETB",
-                DefaultWarningThresholdPercent = 75m,
-                DefaultCriticalThresholdPercent = 90m,
-                AutoGenerateRecurringEnabled = true,
-                DefaultRecurringCatchUpMissed = false,
-                RequireCategory = false,
-                RequirePaymentMethod = false,
-                MaxAttachmentSizeMb = 10,
-                FiscalYearStartMonth = 1,
-                UpdatedAt = now
-            }, cancellationToken);
             hasChanges = true;
         }
 

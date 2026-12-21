@@ -29,7 +29,8 @@ public class ExpenseBudgetsController : ControllerBase
     {
         try
         {
-            return Ok(await _service.GetSummaryAsync(referenceDate, cancellationToken));
+            var actor = ExpenseAuthorizationHelper.BuildUserContext(User);
+            return Ok(await _service.GetSummaryAsync(actor, referenceDate, cancellationToken));
         }
         catch (UnauthorizedAccessException ex) { return StatusCode(StatusCodes.Status403Forbidden, new { detail = ex.Message }); }
     }
@@ -44,7 +45,8 @@ public class ExpenseBudgetsController : ControllerBase
     {
         try
         {
-            return Ok(await _service.GetAllAsync(categoryId, periodType, activeOnly, referenceDate, cancellationToken));
+            var actor = ExpenseAuthorizationHelper.BuildUserContext(User);
+            return Ok(await _service.GetAllAsync(actor, categoryId, periodType, activeOnly, referenceDate, cancellationToken));
         }
         catch (UnauthorizedAccessException ex) { return StatusCode(StatusCodes.Status403Forbidden, new { detail = ex.Message }); }
     }
@@ -54,7 +56,8 @@ public class ExpenseBudgetsController : ControllerBase
     {
         try
         {
-            var item = await _service.GetByIdAsync(id, cancellationToken);
+            var actor = ExpenseAuthorizationHelper.BuildUserContext(User);
+            var item = await _service.GetByIdAsync(id, actor, cancellationToken);
             return item == null ? NotFound(new { detail = "Expense budget not found." }) : Ok(item);
         }
         catch (UnauthorizedAccessException ex) { return StatusCode(StatusCodes.Status403Forbidden, new { detail = ex.Message }); }

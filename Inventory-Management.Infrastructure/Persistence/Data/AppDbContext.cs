@@ -1,5 +1,6 @@
 using System.Reflection;
 using Inventory_Management.Application.Interfaces.Services;
+using Inventory_Management.Application.Interfaces.Services.Expenses;
 using Inventory_Management.Domain.Common;
 using Inventory_Management.Domain.Entities;
 using Inventory_Management.Domain.Entities.Expenses;
@@ -13,12 +14,17 @@ namespace Inventory_Management.Infrastructure.Persistence.Data;
 public class AppDbContext : IdentityDbContext<AppUser>
 {
     private readonly ICurrentTenant? _currentTenant;
+    private readonly ICurrentExpenseOwner? _currentExpenseOwner;
     private readonly HashSet<object> _permanentDeleteEntities = new(ReferenceEqualityComparer.Instance);
 
-    public AppDbContext(DbContextOptions<AppDbContext> options, ICurrentTenant? currentTenant = null)
+    public AppDbContext(
+        DbContextOptions<AppDbContext> options,
+        ICurrentTenant? currentTenant = null,
+        ICurrentExpenseOwner? currentExpenseOwner = null)
         : base(options)
     {
         _currentTenant = currentTenant;
+        _currentExpenseOwner = currentExpenseOwner;
     }
 
     public void MarkForPermanentDelete<TEntity>(TEntity entity) where TEntity : class
@@ -155,6 +161,39 @@ public class AppDbContext : IdentityDbContext<AppUser>
                         (originalTenantId.HasValue && originalTenantId != _currentTenant.TenantId))
                     {
                         throw new UnauthorizedAccessException("Cannot modify or delete records belonging to a different tenant.");
+                    }
+                }
+            }
+
+            // Defense-in-depth user-level ownership guard for independent Expense Tracker entities
+            if (entry.Entity is IUserOwnedExpenseEntity ownedEntity && !string.IsNullOrWhiteSpace(_currentExpenseOwner?.UserId))
+            {
+                var activeUserId = _currentExpenseOwner.UserId;
+                var isSharedDefault =
+                    (entry.Entity is ExpenseCategory cat && cat.IsSystemDefault && cat.OwnerUserId == null) ||
+                    (entry.Entity is ExpensePaymentMethod pm && pm.IsSystemDefault && pm.OwnerUserId == null);
+
+                if (entry.State == EntityState.Added)
+                {
+                    if (!isSharedDefault)
+                    {
+                        if (!string.IsNullOrWhiteSpace(ownedEntity.OwnerUserId) && ownedEntity.OwnerUserId != activeUserId)
+                            throw new UnauthorizedAccessException("Cannot create expense records owned by another user.");
+                        ownedEntity.OwnerUserId = activeUserId;
+                    }
+                }
+                else if (entry.State == EntityState.Modified || entry.State == EntityState.Deleted)
+                {
+                    var originalOwnerId = entry.Property(nameof(IUserOwnedExpenseEntity.OwnerUserId)).OriginalValue as string;
+                    if (isSharedDefault)
+                    {
+                        throw new UnauthorizedAccessException("Shared default expense records are read-only.");
+                    }
+                    if (string.IsNullOrWhiteSpace(originalOwnerId) ||
+                        originalOwnerId != activeUserId ||
+                        ownedEntity.OwnerUserId != activeUserId)
+                    {
+                        throw new UnauthorizedAccessException("Cannot modify or delete expense records belonging to another user.");
                     }
                 }
             }

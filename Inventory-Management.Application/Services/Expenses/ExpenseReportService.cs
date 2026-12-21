@@ -42,6 +42,7 @@ public class ExpenseReportService : IExpenseReportService
         CancellationToken cancellationToken = default)
     {
         var tenantId = RequireTenantId();
+        var ownerUserId = ExpenseAuthorizationHelper.RequireOwnerUserId(actor);
         var type = (query.ReportType ?? "monthly").Trim().ToLowerInvariant().Replace("-", "_");
         var defaultPreset = type switch
         {
@@ -61,7 +62,7 @@ public class ExpenseReportService : IExpenseReportService
         var (prevStart, prevEnd) = ExpenseDateRangeHelper.GetPreviousPeriod(start, end);
 
         var settings = await _settingsRepo.Query().AsNoTracking()
-            .FirstOrDefaultAsync(s => s.TenantId == tenantId, cancellationToken);
+            .FirstOrDefaultAsync(s => s.TenantId == tenantId && s.OwnerUserId == ownerUserId, cancellationToken);
         var currency = settings?.CurrencyCode ?? "ETB";
 
         var q = _expenseRepo.Query().AsNoTracking()
@@ -69,7 +70,7 @@ public class ExpenseReportService : IExpenseReportService
             .Include(e => e.PaymentMethod)
             .Include(e => e.RecurringExpense)
             .Include(e => e.Attachments)
-            .Where(e => e.TenantId == tenantId && e.Status == ExpenseStatus.Paid);
+            .Where(e => e.TenantId == tenantId && e.OwnerUserId == ownerUserId && e.Status == ExpenseStatus.Paid);
 
         if (query.CategoryId.HasValue)
             q = q.Where(e => e.CategoryId == query.CategoryId.Value);
@@ -176,7 +177,7 @@ public class ExpenseReportService : IExpenseReportService
 
         if (type == "budget")
         {
-            var budgets = await _budgetService.GetAllAsync(categoryId: query.CategoryId, cancellationToken: cancellationToken);
+            var budgets = await _budgetService.GetAllAsync(actor, categoryId: query.CategoryId, cancellationToken: cancellationToken);
             report.Budgets = budgets.Where(b => b.StartDate <= end && b.EndDate >= start).ToList();
             report.TotalRowCount = report.Budgets.Count;
         }
@@ -184,6 +185,7 @@ public class ExpenseReportService : IExpenseReportService
         if (type == "history")
         {
             var logs = await _auditService.GetLogsAsync(
+                actor,
                 startDate: start,
                 endDate: end,
                 page: safePage,

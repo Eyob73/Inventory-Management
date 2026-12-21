@@ -1,3 +1,4 @@
+using Inventory_Management.Domain.Entities;
 using Inventory_Management.Domain.Entities.Expenses;
 using Microsoft.EntityFrameworkCore;
 using Microsoft.EntityFrameworkCore.Metadata.Builders;
@@ -23,6 +24,7 @@ public class ExpenseSettingsConfiguration : IEntityTypeConfiguration<ExpenseSett
 
         builder.HasKey(x => x.Id);
 
+        builder.Property(x => x.OwnerUserId).HasMaxLength(450);
         builder.Property(x => x.CurrencyCode).IsRequired().HasMaxLength(10).HasDefaultValue("ETB");
         builder.Property(x => x.DefaultWarningThresholdPercent).HasColumnType("numeric(5,2)").HasDefaultValue(75.00m);
         builder.Property(x => x.DefaultCriticalThresholdPercent).HasColumnType("numeric(5,2)").HasDefaultValue(90.00m);
@@ -31,9 +33,16 @@ public class ExpenseSettingsConfiguration : IEntityTypeConfiguration<ExpenseSett
         builder.Property(x => x.FiscalYearStartMonth).HasDefaultValue(1);
         builder.Property(x => x.UpdatedByUserId).HasMaxLength(450);
 
-        builder.HasIndex(x => x.TenantId)
+        builder.HasOne<AppUser>()
+            .WithMany()
+            .HasForeignKey(x => x.OwnerUserId)
+            .OnDelete(DeleteBehavior.Restrict)
+            .IsRequired(false);
+
+        builder.HasIndex(x => new { x.TenantId, x.OwnerUserId })
             .IsUnique()
-            .HasFilter("\"TenantId\" IS NOT NULL");
+            .HasDatabaseName("IX_ExpenseSettings_TenantId_OwnerUserId")
+            .HasFilter("\"TenantId\" IS NOT NULL AND \"OwnerUserId\" IS NOT NULL");
     }
 }
 

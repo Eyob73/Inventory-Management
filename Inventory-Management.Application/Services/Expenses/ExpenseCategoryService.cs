@@ -43,12 +43,19 @@ public class ExpenseCategoryService : IExpenseCategoryService
         _currentTenant = currentTenant;
     }
 
-    public async Task<List<ExpenseCategoryDto>> GetAllAsync(bool includeInactive = true, CancellationToken cancellationToken = default)
+    public async Task<List<ExpenseCategoryDto>> GetAllAsync(
+        ExpenseAuthorizationHelper.ExpenseUserContext actor,
+        bool includeInactive = true,
+        CancellationToken cancellationToken = default)
     {
         var tenantId = RequireTenantId();
+        var ownerUserId = ExpenseAuthorizationHelper.RequireOwnerUserId(actor);
         await _seeder.EnsureTenantDefaultsAsync(tenantId, cancellationToken);
 
-        var query = _categoryRepo.Query().AsNoTracking().Where(c => c.TenantId == tenantId);
+        // Return ONLY shared read-only system defaults + this user's own custom categories
+        var query = _categoryRepo.Query().AsNoTracking()
+            .Where(c => c.TenantId == tenantId &&
+                        (c.OwnerUserId == ownerUserId || (c.OwnerUserId == null && c.IsSystemDefault)));
         if (!includeInactive)
             query = query.Where(c => c.IsActive);
 
@@ -57,8 +64,9 @@ public class ExpenseCategoryService : IExpenseCategoryService
             .ThenBy(c => c.Name)
             .ToListAsync(cancellationToken);
 
+        // Usage stats strictly scoped to THIS user's own records!
         var stats = await _expenseRepo.Query().AsNoTracking()
-            .Where(e => e.TenantId == tenantId && e.CategoryId != null)
+            .Where(e => e.TenantId == tenantId && e.OwnerUserId == ownerUserId && e.CategoryId != null)
             .GroupBy(e => e.CategoryId!.Value)
             .Select(g => new
             {
@@ -69,13 +77,13 @@ public class ExpenseCategoryService : IExpenseCategoryService
             .ToDictionaryAsync(x => x.CategoryId, cancellationToken);
 
         var recurringCounts = await _recurringRepo.Query().AsNoTracking()
-            .Where(r => r.TenantId == tenantId && r.CategoryId != null)
+            .Where(r => r.TenantId == tenantId && r.OwnerUserId == ownerUserId && r.CategoryId != null)
             .GroupBy(r => r.CategoryId!.Value)
             .Select(g => new { CategoryId = g.Key, Count = g.Count() })
             .ToDictionaryAsync(x => x.CategoryId, x => x.Count, cancellationToken);
 
         var budgetCounts = await _budgetRepo.Query().AsNoTracking()
-            .Where(b => b.TenantId == tenantId && b.CategoryId != null)
+            .Where(b => b.TenantId == tenantId && b.OwnerUserId == ownerUserId && b.CategoryId != null)
             .GroupBy(b => b.CategoryId!.Value)
             .Select(g => new { CategoryId = g.Key, Count = g.Count() })
             .ToDictionaryAsync(x => x.CategoryId, x => x.Count, cancellationToken);
@@ -93,7 +101,7 @@ public class ExpenseCategoryService : IExpenseCategoryService
                 Icon = c.Icon,
                 Color = c.Color,
                 IsActive = c.IsActive,
-                IsSystemDefault = c.IsSystemDefault,
+                IsSystemDefault = c.IsSystemDefault && c.OwnerUserId == null,
                 SortOrder = c.SortOrder,
                 ExpenseCount = st?.Count ?? 0,
                 TotalAmount = decimal.Round(st?.Total ?? 0m, 2),
@@ -105,19 +113,25 @@ public class ExpenseCategoryService : IExpenseCategoryService
         }).ToList();
     }
 
-    public async Task<ExpenseCategoryDto?> GetByIdAsync(Guid id, CancellationToken cancellationToken = default)
+    public async Task<ExpenseCategoryDto?> GetByIdAsync(
+        Guid id,
+        ExpenseAuthorizationHelper.ExpenseUserContext actor,
+        CancellationToken cancellationToken = default)
     {
         var tenantId = RequireTenantId();
+        var ownerUserId = ExpenseAuthorizationHelper.RequireOwnerUserId(actor);
         var cat = await _categoryRepo.Query().AsNoTracking()
-            .FirstOrDefaultAsync(c => c.TenantId == tenantId && c.Id == id, cancellationToken);
+            .FirstOrDefaultAsync(c => c.TenantId == tenantId && c.Id == id &&
+                                      (c.OwnerUserId == ownerUserId || (c.OwnerUserId == null && c.IsSystemDefault)),
+                cancellationToken);
         if (cat == null) return null;
 
         var expQuery = _expenseRepo.Query().AsNoTracking()
-            .Where(e => e.TenantId == tenantId && e.CategoryId == id);
+            .Where(e => e.TenantId == tenantId && e.OwnerUserId == ownerUserId && e.CategoryId == id);
         var expCount = await expQuery.CountAsync(cancellationToken);
         var total = await expQuery.Where(e => e.Status == ExpenseStatus.Paid).SumAsync(e => (decimal?)e.Amount, cancellationToken) ?? 0m;
-        var recCount = await _recurringRepo.Query().AsNoTracking().CountAsync(r => r.TenantId == tenantId && r.CategoryId == id, cancellationToken);
-        var budCount = await _budgetRepo.Query().AsNoTracking().CountAsync(b => b.TenantId == tenantId && b.CategoryId == id, cancellationToken);
+        var recCount = await _recurringRepo.Query().AsNoTracking().CountAsync(r => r.TenantId == tenantId && r.OwnerUserId == ownerUserId && r.CategoryId == id, cancellationToken);
+        var budCount = await _budgetRepo.Query().AsNoTracking().CountAsync(b => b.TenantId == tenantId && b.OwnerUserId == ownerUserId && b.CategoryId == id, cancellationToken);
 
         return new ExpenseCategoryDto
         {
@@ -127,7 +141,7 @@ public class ExpenseCategoryService : IExpenseCategoryService
             Icon = cat.Icon,
             Color = cat.Color,
             IsActive = cat.IsActive,
-            IsSystemDefault = cat.IsSystemDefault,
+            IsSystemDefault = cat.IsSystemDefault && cat.OwnerUserId == null,
             SortOrder = cat.SortOrder,
             ExpenseCount = expCount,
             TotalAmount = decimal.Round(total, 2),
@@ -148,22 +162,25 @@ public class ExpenseCategoryService : IExpenseCategoryService
             throw new ValidationException(validation.Errors);
 
         var tenantId = RequireTenantId();
+        var ownerUserId = ExpenseAuthorizationHelper.RequireOwnerUserId(actor);
         await _seeder.EnsureTenantDefaultsAsync(tenantId, cancellationToken);
 
         var normalized = dto.Name.Trim().ToLowerInvariant();
+        // Check duplicate only within THIS user's own custom categories (users may share identical custom names independently!)
         var exists = await _categoryRepo.Query().AsNoTracking()
-            .AnyAsync(c => c.TenantId == tenantId && c.NormalizedName == normalized, cancellationToken);
+            .AnyAsync(c => c.TenantId == tenantId && c.OwnerUserId == ownerUserId && c.NormalizedName == normalized, cancellationToken);
         if (exists)
-            throw new InvalidOperationException($"Expense category '{dto.Name.Trim()}' already exists.");
+            throw new InvalidOperationException($"You already have an expense category named '{dto.Name.Trim()}'.");
 
         var maxSort = await _categoryRepo.Query().AsNoTracking()
-            .Where(c => c.TenantId == tenantId)
+            .Where(c => c.TenantId == tenantId && (c.OwnerUserId == ownerUserId || c.OwnerUserId == null))
             .Select(c => (int?)c.SortOrder)
             .MaxAsync(cancellationToken) ?? 0;
 
         var entity = new ExpenseCategory
         {
             TenantId = tenantId,
+            OwnerUserId = ownerUserId,
             Name = dto.Name.Trim(),
             NormalizedName = normalized,
             Description = dto.Description?.Trim(),
@@ -178,10 +195,10 @@ public class ExpenseCategoryService : IExpenseCategoryService
         await _categoryRepo.AddAsync(entity, cancellationToken);
         await _unitOfWork.SaveChangesAsync(cancellationToken);
 
-        await _audit.LogAsync(tenantId, "ExpenseCategory", entity.Id, ExpenseAuditActions.Created,
-            $"Created expense category '{entity.Name}'", actor, new { entity.Name, entity.Icon, entity.Color, entity.IsActive }, cancellationToken);
+        await _audit.LogAsync(tenantId, ownerUserId, "ExpenseCategory", entity.Id, ExpenseAuditActions.Created,
+            $"Created custom expense category '{entity.Name}'", actor, new { entity.Name, entity.Icon, entity.Color, entity.IsActive }, cancellationToken);
 
-        return (await GetByIdAsync(entity.Id, cancellationToken))!;
+        return (await GetByIdAsync(entity.Id, actor, cancellationToken))!;
     }
 
     public async Task<ExpenseCategoryDto?> UpdateAsync(
@@ -195,15 +212,21 @@ public class ExpenseCategoryService : IExpenseCategoryService
             throw new ValidationException(validation.Errors);
 
         var tenantId = RequireTenantId();
+        var ownerUserId = ExpenseAuthorizationHelper.RequireOwnerUserId(actor);
         var entity = await _categoryRepo.Query()
             .FirstOrDefaultAsync(c => c.TenantId == tenantId && c.Id == id, cancellationToken);
         if (entity == null) return null;
 
+        if (entity.IsSystemDefault && entity.OwnerUserId == null)
+            throw new UnauthorizedAccessException("Shared default categories are read-only. Create your own custom category instead.");
+        if (entity.OwnerUserId != ownerUserId)
+            return null;
+
         var normalized = dto.Name.Trim().ToLowerInvariant();
         var duplicate = await _categoryRepo.Query().AsNoTracking()
-            .AnyAsync(c => c.TenantId == tenantId && c.Id != id && c.NormalizedName == normalized, cancellationToken);
+            .AnyAsync(c => c.TenantId == tenantId && c.OwnerUserId == ownerUserId && c.Id != id && c.NormalizedName == normalized, cancellationToken);
         if (duplicate)
-            throw new InvalidOperationException($"Another expense category named '{dto.Name.Trim()}' already exists.");
+            throw new InvalidOperationException($"Another of your expense categories is already named '{dto.Name.Trim()}'.");
 
         var before = new { entity.Name, entity.Description, entity.Icon, entity.Color, entity.IsActive, entity.SortOrder };
 
@@ -218,12 +241,12 @@ public class ExpenseCategoryService : IExpenseCategoryService
 
         await _unitOfWork.SaveChangesAsync(cancellationToken);
 
-        await _audit.LogAsync(tenantId, "ExpenseCategory", entity.Id, ExpenseAuditActions.Updated,
+        await _audit.LogAsync(tenantId, ownerUserId, "ExpenseCategory", entity.Id, ExpenseAuditActions.Updated,
             $"Updated expense category '{entity.Name}'", actor,
             new { before, after = new { entity.Name, entity.Description, entity.Icon, entity.Color, entity.IsActive, entity.SortOrder } },
             cancellationToken);
 
-        return await GetByIdAsync(entity.Id, cancellationToken);
+        return await GetByIdAsync(entity.Id, actor, cancellationToken);
     }
 
     public async Task<ExpenseCategoryDto?> ToggleActiveAsync(
@@ -232,19 +255,25 @@ public class ExpenseCategoryService : IExpenseCategoryService
         CancellationToken cancellationToken = default)
     {
         var tenantId = RequireTenantId();
+        var ownerUserId = ExpenseAuthorizationHelper.RequireOwnerUserId(actor);
         var entity = await _categoryRepo.Query()
             .FirstOrDefaultAsync(c => c.TenantId == tenantId && c.Id == id, cancellationToken);
         if (entity == null) return null;
+
+        if (entity.IsSystemDefault && entity.OwnerUserId == null)
+            throw new UnauthorizedAccessException("Shared default categories cannot be deactivated.");
+        if (entity.OwnerUserId != ownerUserId)
+            return null;
 
         entity.IsActive = !entity.IsActive;
         entity.UpdatedAt = DateTime.UtcNow;
         await _unitOfWork.SaveChangesAsync(cancellationToken);
 
         var action = entity.IsActive ? ExpenseAuditActions.Activated : ExpenseAuditActions.Deactivated;
-        await _audit.LogAsync(tenantId, "ExpenseCategory", entity.Id, action,
+        await _audit.LogAsync(tenantId, ownerUserId, "ExpenseCategory", entity.Id, action,
             $"{action} expense category '{entity.Name}'", actor, new { entity.IsActive }, cancellationToken);
 
-        return await GetByIdAsync(entity.Id, cancellationToken);
+        return await GetByIdAsync(entity.Id, actor, cancellationToken);
     }
 
     public async Task<bool> DeleteAsync(
@@ -253,16 +282,22 @@ public class ExpenseCategoryService : IExpenseCategoryService
         CancellationToken cancellationToken = default)
     {
         var tenantId = RequireTenantId();
+        var ownerUserId = ExpenseAuthorizationHelper.RequireOwnerUserId(actor);
         var entity = await _categoryRepo.Query()
             .FirstOrDefaultAsync(c => c.TenantId == tenantId && c.Id == id, cancellationToken);
         if (entity == null) return false;
 
+        if (entity.IsSystemDefault && entity.OwnerUserId == null)
+            throw new UnauthorizedAccessException("Shared default categories cannot be deleted.");
+        if (entity.OwnerUserId != ownerUserId)
+            return false;
+
         var usedInExpenses = await _expenseRepo.Query().AsNoTracking()
-            .AnyAsync(e => e.TenantId == tenantId && e.CategoryId == id, cancellationToken);
+            .AnyAsync(e => e.TenantId == tenantId && e.OwnerUserId == ownerUserId && e.CategoryId == id, cancellationToken);
         var usedInRecurring = await _recurringRepo.Query().AsNoTracking()
-            .AnyAsync(r => r.TenantId == tenantId && r.CategoryId == id, cancellationToken);
+            .AnyAsync(r => r.TenantId == tenantId && r.OwnerUserId == ownerUserId && r.CategoryId == id, cancellationToken);
         var usedInBudgets = await _budgetRepo.Query().AsNoTracking()
-            .AnyAsync(b => b.TenantId == tenantId && b.CategoryId == id, cancellationToken);
+            .AnyAsync(b => b.TenantId == tenantId && b.OwnerUserId == ownerUserId && b.CategoryId == id, cancellationToken);
 
         if (usedInExpenses || usedInRecurring || usedInBudgets)
         {
@@ -273,7 +308,7 @@ public class ExpenseCategoryService : IExpenseCategoryService
         await _categoryRepo.SoftDeleteAsync(entity.Id, cancellationToken);
         await _unitOfWork.SaveChangesAsync(cancellationToken);
 
-        await _audit.LogAsync(tenantId, "ExpenseCategory", entity.Id, ExpenseAuditActions.Deleted,
+        await _audit.LogAsync(tenantId, ownerUserId, "ExpenseCategory", entity.Id, ExpenseAuditActions.Deleted,
             $"Archived expense category '{entity.Name}'", actor, new { entity.Name }, cancellationToken);
 
         return true;
@@ -286,4 +321,3 @@ public class ExpenseCategoryService : IExpenseCategoryService
         return _currentTenant.TenantId.Value;
     }
 }
-

@@ -1,3 +1,4 @@
+using Inventory_Management.Domain.Entities;
 using Inventory_Management.Domain.Entities.Expenses;
 using Microsoft.EntityFrameworkCore;
 using Microsoft.EntityFrameworkCore.Metadata.Builders;
@@ -11,6 +12,7 @@ public class ExpenseAuditLogConfiguration : IEntityTypeConfiguration<ExpenseAudi
         builder.ToTable("ExpenseAuditLogs");
         builder.HasKey(x => x.Id);
 
+        builder.Property(x => x.OwnerUserId).HasMaxLength(450);
         builder.Property(x => x.EntityType).IsRequired().HasMaxLength(60);
         builder.Property(x => x.Action).IsRequired().HasMaxLength(50);
         builder.Property(x => x.Summary).IsRequired().HasMaxLength(500);
@@ -19,8 +21,14 @@ public class ExpenseAuditLogConfiguration : IEntityTypeConfiguration<ExpenseAudi
         builder.Property(x => x.PerformedByName).HasMaxLength(200);
         builder.Property(x => x.PerformedByRole).HasMaxLength(100);
 
-        builder.HasIndex(x => new { x.TenantId, x.TimestampUtc });
-        builder.HasIndex(x => new { x.TenantId, x.EntityType, x.EntityId });
+        builder.HasOne<AppUser>()
+            .WithMany()
+            .HasForeignKey(x => x.OwnerUserId)
+            .OnDelete(DeleteBehavior.Restrict)
+            .IsRequired(false);
+
+        builder.HasIndex(x => new { x.TenantId, x.OwnerUserId, x.TimestampUtc });
+        builder.HasIndex(x => new { x.TenantId, x.OwnerUserId, x.EntityType, x.EntityId });
     }
 }
 
