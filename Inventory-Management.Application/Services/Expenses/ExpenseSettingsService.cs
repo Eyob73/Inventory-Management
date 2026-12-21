@@ -34,17 +34,38 @@ public class ExpenseSettingsService : IExpenseSettingsService
         _currentTenant = currentTenant;
     }
 
-    public async Task<ExpenseSettingsDto> GetSettingsAsync(CancellationToken cancellationToken = default)
+    public async Task<ExpenseSettingsDto> GetSettingsAsync(
+        ExpenseAuthorizationHelper.ExpenseUserContext actor,
+        CancellationToken cancellationToken = default)
     {
         var tenantId = RequireTenantId();
+        var ownerUserId = ExpenseAuthorizationHelper.RequireOwnerUserId(actor);
         await _seeder.EnsureTenantDefaultsAsync(tenantId, cancellationToken);
 
         var settings = await _settingsRepo.Query().AsNoTracking()
-            .FirstOrDefaultAsync(s => s.TenantId == tenantId, cancellationToken);
+            .FirstOrDefaultAsync(s => s.TenantId == tenantId && s.OwnerUserId == ownerUserId, cancellationToken);
 
         if (settings == null)
         {
-            return new ExpenseSettingsDto();
+            settings = new ExpenseSettings
+            {
+                TenantId = tenantId,
+                OwnerUserId = ownerUserId,
+                CurrencyCode = "ETB",
+                DefaultWarningThresholdPercent = 75m,
+                DefaultCriticalThresholdPercent = 90m,
+                AutoGenerateRecurringEnabled = true,
+                DefaultRecurringCatchUpMissed = false,
+                RequireCategory = false,
+                RequirePaymentMethod = false,
+                MaxAttachmentSizeMb = 10,
+                FiscalYearStartMonth = 1,
+                UpdatedByUserId = ownerUserId,
+                UpdatedAt = DateTime.UtcNow
+            };
+            await _settingsRepo.AddAsync(settings, cancellationToken);
+            try { await _unitOfWork.SaveChangesAsync(cancellationToken); }
+            catch (DbUpdateException) { }
         }
 
         return Map(settings);
@@ -60,14 +81,15 @@ public class ExpenseSettingsService : IExpenseSettingsService
             throw new ValidationException(validation.Errors);
 
         var tenantId = RequireTenantId();
+        var ownerUserId = ExpenseAuthorizationHelper.RequireOwnerUserId(actor);
         await _seeder.EnsureTenantDefaultsAsync(tenantId, cancellationToken);
 
         var settings = await _settingsRepo.Query()
-            .FirstOrDefaultAsync(s => s.TenantId == tenantId, cancellationToken);
+            .FirstOrDefaultAsync(s => s.TenantId == tenantId && s.OwnerUserId == ownerUserId, cancellationToken);
 
         if (settings == null)
         {
-            settings = new ExpenseSettings { TenantId = tenantId };
+            settings = new ExpenseSettings { TenantId = tenantId, OwnerUserId = ownerUserId };
             await _settingsRepo.AddAsync(settings, cancellationToken);
         }
 
@@ -85,14 +107,14 @@ public class ExpenseSettingsService : IExpenseSettingsService
             : null;
         settings.MaxAttachmentSizeMb = dto.MaxAttachmentSizeMb;
         settings.FiscalYearStartMonth = dto.FiscalYearStartMonth;
-        settings.UpdatedByUserId = actor.UserId;
+        settings.UpdatedByUserId = ownerUserId;
         settings.UpdatedAt = DateTime.UtcNow;
 
         await _unitOfWork.SaveChangesAsync(cancellationToken);
 
         var after = Map(settings);
-        await _audit.LogAsync(tenantId, "ExpenseSettings", settings.Id, ExpenseAuditActions.Updated,
-            "Updated expense module settings", actor, new { before, after }, cancellationToken);
+        await _audit.LogAsync(tenantId, ownerUserId, "ExpenseSettings", settings.Id, ExpenseAuditActions.Updated,
+            "Updated personal expense module settings", actor, new { before, after }, cancellationToken);
 
         return after;
     }
@@ -120,4 +142,3 @@ public class ExpenseSettingsService : IExpenseSettingsService
         UpdatedAt = s.UpdatedAt
     };
 }
-

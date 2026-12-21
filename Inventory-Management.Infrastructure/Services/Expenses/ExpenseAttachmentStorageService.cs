@@ -51,8 +51,18 @@ public class ExpenseAttachmentStorageService : IExpenseAttachmentStorageService
         return _supabaseClient;
     }
 
+    private static string SanitizeSegment(string ownerUserId)
+    {
+        var chars = ownerUserId.Select(c => char.IsLetterOrDigit(c) || c == '-' || c == '_' ? c : '_').ToArray();
+        var cleaned = new string(chars).Trim('_');
+        if (string.IsNullOrWhiteSpace(cleaned))
+            throw new UnauthorizedAccessException("Invalid owner user identifier for receipt storage.");
+        return cleaned;
+    }
+
     public async Task<StoredExpenseFile> SaveAsync(
         Guid tenantId,
+        string ownerUserId,
         IFormFile file,
         int maxSizeMb,
         CancellationToken cancellationToken = default)
@@ -72,6 +82,7 @@ public class ExpenseAttachmentStorageService : IExpenseAttachmentStorageService
 
         var canonicalContentType = ExtensionToMime[ext];
         var generatedFileName = $"{Guid.NewGuid():N}{ext}";
+        var userSegment = SanitizeSegment(ownerUserId);
 
         await using var source = file.OpenReadStream();
         using var ms = new MemoryStream();
@@ -83,7 +94,7 @@ public class ExpenseAttachmentStorageService : IExpenseAttachmentStorageService
 
         if (HasSupabaseConfig() && !string.Equals(_config["Expenses:StorageProvider"], "local", StringComparison.OrdinalIgnoreCase))
         {
-            var objectKey = $"expenses/{tenantId:N}/{generatedFileName}";
+            var objectKey = $"expenses/{tenantId:N}/{userSegment}/{generatedFileName}";
             var client = GetSupabaseClient();
             await client.Storage.From(_supabaseBucket).Upload(bytes, objectKey, new Supabase.Storage.FileOptions
             {
@@ -99,18 +110,19 @@ public class ExpenseAttachmentStorageService : IExpenseAttachmentStorageService
                 objectKey);
         }
 
-        // Secure local private storage outside wwwroot, scoped by tenantId
+        // Secure local private storage outside wwwroot, scoped by BOTH tenantId and ownerUserId
+        var ownerFolder = Path.GetFullPath(Path.Combine(_localRoot, tenantId.ToString("N"), userSegment));
         var tenantFolder = Path.GetFullPath(Path.Combine(_localRoot, tenantId.ToString("N")));
-        if (!tenantFolder.StartsWith(_localRoot, StringComparison.OrdinalIgnoreCase))
-            throw new UnauthorizedAccessException("Invalid tenant storage path.");
+        if (!ownerFolder.StartsWith(tenantFolder, StringComparison.OrdinalIgnoreCase))
+            throw new UnauthorizedAccessException("Invalid user storage path.");
 
-        Directory.CreateDirectory(tenantFolder);
-        var fullPath = Path.GetFullPath(Path.Combine(tenantFolder, generatedFileName));
-        if (!fullPath.StartsWith(tenantFolder, StringComparison.OrdinalIgnoreCase))
+        Directory.CreateDirectory(ownerFolder);
+        var fullPath = Path.GetFullPath(Path.Combine(ownerFolder, generatedFileName));
+        if (!fullPath.StartsWith(ownerFolder, StringComparison.OrdinalIgnoreCase))
             throw new UnauthorizedAccessException("Invalid attachment storage path.");
 
         await File.WriteAllBytesAsync(fullPath, bytes, cancellationToken);
-        var relativePath = $"{tenantId:N}/{generatedFileName}";
+        var relativePath = $"{tenantId:N}/{userSegment}/{generatedFileName}";
 
         return new StoredExpenseFile(
             generatedFileName,
@@ -123,6 +135,7 @@ public class ExpenseAttachmentStorageService : IExpenseAttachmentStorageService
 
     public async Task<(Stream Content, string ContentType, string DownloadName)?> OpenReadAsync(
         Guid tenantId,
+        string ownerUserId,
         string storageProvider,
         string storagePath,
         string originalFileName,
@@ -131,11 +144,18 @@ public class ExpenseAttachmentStorageService : IExpenseAttachmentStorageService
     {
         var safeDownloadName = Path.GetFileName(originalFileName);
         if (string.IsNullOrWhiteSpace(safeDownloadName)) safeDownloadName = "receipt";
+        var normalizedPath = storagePath.Replace('\\', '/');
+        var userSegment = SanitizeSegment(ownerUserId);
 
         if (string.Equals(storageProvider, "supabase", StringComparison.OrdinalIgnoreCase))
         {
-            if (!storagePath.StartsWith($"expenses/{tenantId:N}/", StringComparison.OrdinalIgnoreCase))
-                throw new UnauthorizedAccessException("Attachment does not belong to the active tenant.");
+            var userPrefix = $"expenses/{tenantId:N}/{userSegment}/";
+            var legacyTenantPrefix = $"expenses/{tenantId:N}/";
+            // Legacy paths have only 3 segments (expenses/{tenant}/{file}) — user-owned DB check already enforced upstream
+            var isLegacySingleLevel = normalizedPath.StartsWith(legacyTenantPrefix, StringComparison.OrdinalIgnoreCase)
+                && normalizedPath.Split('/').Length == 3;
+            if (!normalizedPath.StartsWith(userPrefix, StringComparison.OrdinalIgnoreCase) && !isLegacySingleLevel)
+                throw new UnauthorizedAccessException("Attachment does not belong to the active user.");
 
             var client = GetSupabaseClient();
             var bytes = await client.Storage.From(_supabaseBucket).Download(storagePath, (Supabase.Storage.TransformOptions?)null, null, cancellationToken);
@@ -143,11 +163,15 @@ public class ExpenseAttachmentStorageService : IExpenseAttachmentStorageService
             return (new MemoryStream(bytes), contentType, safeDownloadName);
         }
 
-        var expectedPrefix = $"{tenantId:N}/";
-        if (!storagePath.Replace('\\', '/').StartsWith(expectedPrefix, StringComparison.OrdinalIgnoreCase))
-            throw new UnauthorizedAccessException("Attachment does not belong to the active tenant.");
+        var localUserPrefix = $"{tenantId:N}/{userSegment}/";
+        var localLegacyTenantPrefix = $"{tenantId:N}/";
+        var isLocalLegacy = normalizedPath.StartsWith(localLegacyTenantPrefix, StringComparison.OrdinalIgnoreCase)
+            && normalizedPath.Split('/').Length == 2;
 
-        var fullPath = Path.GetFullPath(Path.Combine(_localRoot, storagePath.Replace('/', Path.DirectorySeparatorChar)));
+        if (!normalizedPath.StartsWith(localUserPrefix, StringComparison.OrdinalIgnoreCase) && !isLocalLegacy)
+            throw new UnauthorizedAccessException("Attachment does not belong to the active user.");
+
+        var fullPath = Path.GetFullPath(Path.Combine(_localRoot, normalizedPath.Replace('/', Path.DirectorySeparatorChar)));
         var tenantFolder = Path.GetFullPath(Path.Combine(_localRoot, tenantId.ToString("N")));
         if (!fullPath.StartsWith(tenantFolder, StringComparison.OrdinalIgnoreCase))
             throw new UnauthorizedAccessException("Invalid attachment path.");
@@ -189,12 +213,12 @@ public class ExpenseAttachmentStorageService : IExpenseAttachmentStorageService
         if (bytes.Length < 4) return false;
         return ext switch
         {
-            ".pdf" => bytes[0] == 0x25 && bytes[1] == 0x50 && bytes[2] == 0x44 && bytes[3] == 0x46, // %PDF
+            ".pdf" => bytes[0] == 0x25 && bytes[1] == 0x50 && bytes[2] == 0x44 && bytes[3] == 0x46,
             ".png" => bytes.Length >= 8 && bytes[0] == 0x89 && bytes[1] == 0x50 && bytes[2] == 0x4E && bytes[3] == 0x47,
             ".jpg" or ".jpeg" => bytes[0] == 0xFF && bytes[1] == 0xD8 && bytes[2] == 0xFF,
             ".webp" => bytes.Length >= 12
-                && bytes[0] == 0x52 && bytes[1] == 0x49 && bytes[2] == 0x46 && bytes[3] == 0x46 // RIFF
-                && bytes[8] == 0x57 && bytes[9] == 0x45 && bytes[10] == 0x42 && bytes[11] == 0x50, // WEBP
+                && bytes[0] == 0x52 && bytes[1] == 0x49 && bytes[2] == 0x46 && bytes[3] == 0x46
+                && bytes[8] == 0x57 && bytes[9] == 0x45 && bytes[10] == 0x42 && bytes[11] == 0x50,
             _ => false
         };
     }

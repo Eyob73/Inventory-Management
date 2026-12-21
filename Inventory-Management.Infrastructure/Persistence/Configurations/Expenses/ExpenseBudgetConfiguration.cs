@@ -1,3 +1,4 @@
+using Inventory_Management.Domain.Entities;
 using Inventory_Management.Domain.Entities.Expenses;
 using Microsoft.EntityFrameworkCore;
 using Microsoft.EntityFrameworkCore.Metadata.Builders;
@@ -19,6 +20,7 @@ public class ExpenseBudgetConfiguration : IEntityTypeConfiguration<ExpenseBudget
 
         builder.HasKey(x => x.Id);
 
+        builder.Property(x => x.OwnerUserId).HasMaxLength(450);
         builder.Property(x => x.Name).IsRequired().HasMaxLength(150);
         builder.Property(x => x.PeriodType).HasConversion<string>().HasMaxLength(30).IsRequired();
         builder.Property(x => x.Amount).HasColumnType("numeric(18,2)").IsRequired();
@@ -29,16 +31,23 @@ public class ExpenseBudgetConfiguration : IEntityTypeConfiguration<ExpenseBudget
         builder.Property(x => x.CreatedByUserId).HasMaxLength(450);
         builder.Property(x => x.CreatedByName).HasMaxLength(200);
 
+        builder.HasOne<AppUser>()
+            .WithMany()
+            .HasForeignKey(x => x.OwnerUserId)
+            .OnDelete(DeleteBehavior.Restrict)
+            .IsRequired(false);
+
         builder.HasOne(x => x.Category)
             .WithMany(c => c.Budgets)
             .HasForeignKey(x => x.CategoryId)
             .OnDelete(DeleteBehavior.Restrict);
 
-        builder.HasIndex(x => new { x.TenantId, x.IsActive, x.StartDate, x.EndDate });
-        builder.HasIndex(x => new { x.TenantId, x.CategoryId });
-        builder.HasIndex(x => new { x.TenantId, x.IdempotencyKey })
+        builder.HasIndex(x => new { x.TenantId, x.OwnerUserId, x.IsActive, x.StartDate, x.EndDate });
+        builder.HasIndex(x => new { x.TenantId, x.OwnerUserId, x.CategoryId });
+        builder.HasIndex(x => new { x.TenantId, x.OwnerUserId, x.IdempotencyKey })
             .IsUnique()
-            .HasFilter("\"TenantId\" IS NOT NULL AND \"IdempotencyKey\" IS NOT NULL");
+            .HasDatabaseName("IX_ExpenseBudgets_TenantId_OwnerUserId_IdempotencyKey")
+            .HasFilter("\"TenantId\" IS NOT NULL AND \"OwnerUserId\" IS NOT NULL AND \"IdempotencyKey\" IS NOT NULL");
     }
 }
 

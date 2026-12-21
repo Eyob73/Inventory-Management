@@ -475,6 +475,10 @@ namespace Inventory_Management.Infrastructure.Migrations
                         .HasMaxLength(2000)
                         .HasColumnType("character varying(2000)");
 
+                    b.Property<string>("OwnerUserId")
+                        .HasMaxLength(450)
+                        .HasColumnType("character varying(450)");
+
                     b.Property<DateTime?>("PaidAt")
                         .HasColumnType("timestamp with time zone");
 
@@ -534,27 +538,33 @@ namespace Inventory_Management.Infrastructure.Migrations
 
                     b.HasIndex("CategoryId");
 
+                    b.HasIndex("OwnerUserId");
+
                     b.HasIndex("PaymentMethodId");
 
                     b.HasIndex("RecurringExpenseId");
-
-                    b.HasIndex("TenantId", "CategoryId");
 
                     b.HasIndex("TenantId", "CreatedByUserId");
 
                     b.HasIndex("TenantId", "ExpenseDate");
 
-                    b.HasIndex("TenantId", "IdempotencyKey")
+                    b.HasIndex("TenantId", "OwnerUserId", "CategoryId");
+
+                    b.HasIndex("TenantId", "OwnerUserId", "ExpenseDate");
+
+                    b.HasIndex("TenantId", "OwnerUserId", "IdempotencyKey")
                         .IsUnique()
-                        .HasFilter("\"TenantId\" IS NOT NULL AND \"IdempotencyKey\" IS NOT NULL");
+                        .HasDatabaseName("IX_Expenses_TenantId_OwnerUserId_IdempotencyKey")
+                        .HasFilter("\"TenantId\" IS NOT NULL AND \"OwnerUserId\" IS NOT NULL AND \"IdempotencyKey\" IS NOT NULL");
 
-                    b.HasIndex("TenantId", "PaymentMethodId");
+                    b.HasIndex("TenantId", "OwnerUserId", "PaymentMethodId");
 
-                    b.HasIndex("TenantId", "Status");
+                    b.HasIndex("TenantId", "OwnerUserId", "Status");
 
-                    b.HasIndex("TenantId", "RecurringExpenseId", "RecurringPeriodKey")
+                    b.HasIndex("TenantId", "OwnerUserId", "RecurringExpenseId", "RecurringPeriodKey")
                         .IsUnique()
-                        .HasFilter("\"TenantId\" IS NOT NULL AND \"RecurringExpenseId\" IS NOT NULL AND \"RecurringPeriodKey\" IS NOT NULL");
+                        .HasDatabaseName("IX_Expenses_Tenant_Owner_Recurring_Period")
+                        .HasFilter("\"TenantId\" IS NOT NULL AND \"OwnerUserId\" IS NOT NULL AND \"RecurringExpenseId\" IS NOT NULL AND \"RecurringPeriodKey\" IS NOT NULL");
 
                     b.ToTable("Expenses", null, t =>
                         {
@@ -595,6 +605,10 @@ namespace Inventory_Management.Infrastructure.Migrations
                         .HasMaxLength(255)
                         .HasColumnType("character varying(255)");
 
+                    b.Property<string>("OwnerUserId")
+                        .HasMaxLength(450)
+                        .HasColumnType("character varying(450)");
+
                     b.Property<string>("StoragePath")
                         .IsRequired()
                         .HasMaxLength(500)
@@ -623,7 +637,9 @@ namespace Inventory_Management.Infrastructure.Migrations
 
                     b.HasIndex("ExpenseId");
 
-                    b.HasIndex("TenantId", "ExpenseId");
+                    b.HasIndex("OwnerUserId");
+
+                    b.HasIndex("TenantId", "OwnerUserId", "ExpenseId");
 
                     b.ToTable("ExpenseAttachments", null, t =>
                         {
@@ -653,6 +669,10 @@ namespace Inventory_Management.Infrastructure.Migrations
                         .HasMaxLength(60)
                         .HasColumnType("character varying(60)");
 
+                    b.Property<string>("OwnerUserId")
+                        .HasMaxLength(450)
+                        .HasColumnType("character varying(450)");
+
                     b.Property<string>("PerformedByName")
                         .HasMaxLength(200)
                         .HasColumnType("character varying(200)");
@@ -678,9 +698,11 @@ namespace Inventory_Management.Infrastructure.Migrations
 
                     b.HasKey("Id");
 
-                    b.HasIndex("TenantId", "TimestampUtc");
+                    b.HasIndex("OwnerUserId");
 
-                    b.HasIndex("TenantId", "EntityType", "EntityId");
+                    b.HasIndex("TenantId", "OwnerUserId", "TimestampUtc");
+
+                    b.HasIndex("TenantId", "OwnerUserId", "EntityType", "EntityId");
 
                     b.ToTable("ExpenseAuditLogs", (string)null);
                 });
@@ -738,6 +760,10 @@ namespace Inventory_Management.Infrastructure.Migrations
                         .HasMaxLength(1000)
                         .HasColumnType("character varying(1000)");
 
+                    b.Property<string>("OwnerUserId")
+                        .HasMaxLength(450)
+                        .HasColumnType("character varying(450)");
+
                     b.Property<string>("PeriodType")
                         .IsRequired()
                         .HasMaxLength(30)
@@ -761,13 +787,16 @@ namespace Inventory_Management.Infrastructure.Migrations
 
                     b.HasIndex("CategoryId");
 
-                    b.HasIndex("TenantId", "CategoryId");
+                    b.HasIndex("OwnerUserId");
 
-                    b.HasIndex("TenantId", "IdempotencyKey")
+                    b.HasIndex("TenantId", "OwnerUserId", "CategoryId");
+
+                    b.HasIndex("TenantId", "OwnerUserId", "IdempotencyKey")
                         .IsUnique()
-                        .HasFilter("\"TenantId\" IS NOT NULL AND \"IdempotencyKey\" IS NOT NULL");
+                        .HasDatabaseName("IX_ExpenseBudgets_TenantId_OwnerUserId_IdempotencyKey")
+                        .HasFilter("\"TenantId\" IS NOT NULL AND \"OwnerUserId\" IS NOT NULL AND \"IdempotencyKey\" IS NOT NULL");
 
-                    b.HasIndex("TenantId", "IsActive", "StartDate", "EndDate");
+                    b.HasIndex("TenantId", "OwnerUserId", "IsActive", "StartDate", "EndDate");
 
                     b.ToTable("ExpenseBudgets", null, t =>
                         {
@@ -822,6 +851,10 @@ namespace Inventory_Management.Infrastructure.Migrations
                         .HasMaxLength(100)
                         .HasColumnType("character varying(100)");
 
+                    b.Property<string>("OwnerUserId")
+                        .HasMaxLength(450)
+                        .HasColumnType("character varying(450)");
+
                     b.Property<int>("SortOrder")
                         .HasColumnType("integer");
 
@@ -833,11 +866,19 @@ namespace Inventory_Management.Infrastructure.Migrations
 
                     b.HasKey("Id");
 
+                    b.HasIndex("OwnerUserId");
+
                     b.HasIndex("TenantId", "NormalizedName")
                         .IsUnique()
-                        .HasFilter("\"TenantId\" IS NOT NULL AND \"IsDeleted\" = false");
+                        .HasDatabaseName("IX_ExpenseCategories_TenantId_NormalizedName_Default")
+                        .HasFilter("\"TenantId\" IS NOT NULL AND \"OwnerUserId\" IS NULL AND \"IsSystemDefault\" = true AND \"IsDeleted\" = false");
 
-                    b.HasIndex("TenantId", "IsActive", "SortOrder");
+                    b.HasIndex("TenantId", "OwnerUserId", "NormalizedName")
+                        .IsUnique()
+                        .HasDatabaseName("IX_ExpenseCategories_TenantId_OwnerUserId_NormalizedName")
+                        .HasFilter("\"TenantId\" IS NOT NULL AND \"OwnerUserId\" IS NOT NULL AND \"IsDeleted\" = false");
+
+                    b.HasIndex("TenantId", "OwnerUserId", "IsActive", "SortOrder");
 
                     b.ToTable("ExpenseCategories", (string)null);
                 });
@@ -886,6 +927,10 @@ namespace Inventory_Management.Infrastructure.Migrations
                         .HasMaxLength(100)
                         .HasColumnType("character varying(100)");
 
+                    b.Property<string>("OwnerUserId")
+                        .HasMaxLength(450)
+                        .HasColumnType("character varying(450)");
+
                     b.Property<bool>("RequiresReference")
                         .HasColumnType("boolean");
 
@@ -900,13 +945,21 @@ namespace Inventory_Management.Infrastructure.Migrations
 
                     b.HasKey("Id");
 
+                    b.HasIndex("OwnerUserId");
+
                     b.HasIndex("TenantId", "Code");
 
                     b.HasIndex("TenantId", "NormalizedName")
                         .IsUnique()
-                        .HasFilter("\"TenantId\" IS NOT NULL AND \"IsDeleted\" = false");
+                        .HasDatabaseName("IX_ExpensePaymentMethods_TenantId_NormalizedName_Default")
+                        .HasFilter("\"TenantId\" IS NOT NULL AND \"OwnerUserId\" IS NULL AND \"IsSystemDefault\" = true AND \"IsDeleted\" = false");
 
-                    b.HasIndex("TenantId", "IsActive", "SortOrder");
+                    b.HasIndex("TenantId", "OwnerUserId", "NormalizedName")
+                        .IsUnique()
+                        .HasDatabaseName("IX_ExpensePaymentMethods_TenantId_OwnerUserId_NormalizedName")
+                        .HasFilter("\"TenantId\" IS NOT NULL AND \"OwnerUserId\" IS NOT NULL AND \"IsDeleted\" = false");
+
+                    b.HasIndex("TenantId", "OwnerUserId", "IsActive", "SortOrder");
 
                     b.ToTable("ExpensePaymentMethods", (string)null);
                 });
@@ -950,6 +1003,10 @@ namespace Inventory_Management.Infrastructure.Migrations
                         .HasColumnType("integer")
                         .HasDefaultValue(10);
 
+                    b.Property<string>("OwnerUserId")
+                        .HasMaxLength(450)
+                        .HasColumnType("character varying(450)");
+
                     b.Property<bool>("RequireCategory")
                         .HasColumnType("boolean");
 
@@ -971,9 +1028,12 @@ namespace Inventory_Management.Infrastructure.Migrations
 
                     b.HasKey("Id");
 
-                    b.HasIndex("TenantId")
+                    b.HasIndex("OwnerUserId");
+
+                    b.HasIndex("TenantId", "OwnerUserId")
                         .IsUnique()
-                        .HasFilter("\"TenantId\" IS NOT NULL");
+                        .HasDatabaseName("IX_ExpenseSettings_TenantId_OwnerUserId")
+                        .HasFilter("\"TenantId\" IS NOT NULL AND \"OwnerUserId\" IS NOT NULL");
 
                     b.ToTable("ExpenseSettings", null, t =>
                         {
@@ -1059,6 +1119,10 @@ namespace Inventory_Management.Infrastructure.Migrations
                         .HasMaxLength(2000)
                         .HasColumnType("character varying(2000)");
 
+                    b.Property<string>("OwnerUserId")
+                        .HasMaxLength(450)
+                        .HasColumnType("character varying(450)");
+
                     b.Property<string>("PaidTo")
                         .HasMaxLength(200)
                         .HasColumnType("character varying(200)");
@@ -1093,13 +1157,16 @@ namespace Inventory_Management.Infrastructure.Migrations
 
                     b.HasIndex("CategoryId");
 
+                    b.HasIndex("OwnerUserId");
+
                     b.HasIndex("PaymentMethodId");
 
-                    b.HasIndex("TenantId", "IdempotencyKey")
+                    b.HasIndex("TenantId", "OwnerUserId", "IdempotencyKey")
                         .IsUnique()
-                        .HasFilter("\"TenantId\" IS NOT NULL AND \"IdempotencyKey\" IS NOT NULL");
+                        .HasDatabaseName("IX_RecurringExpenses_TenantId_OwnerUserId_IdempotencyKey")
+                        .HasFilter("\"TenantId\" IS NOT NULL AND \"OwnerUserId\" IS NOT NULL AND \"IdempotencyKey\" IS NOT NULL");
 
-                    b.HasIndex("TenantId", "Status", "NextDueDate");
+                    b.HasIndex("TenantId", "OwnerUserId", "Status", "NextDueDate");
 
                     b.ToTable("RecurringExpenses", null, t =>
                         {
@@ -2696,6 +2763,11 @@ namespace Inventory_Management.Infrastructure.Migrations
                         .HasForeignKey("CategoryId")
                         .OnDelete(DeleteBehavior.Restrict);
 
+                    b.HasOne("Inventory_Management.Domain.Entities.AppUser", null)
+                        .WithMany()
+                        .HasForeignKey("OwnerUserId")
+                        .OnDelete(DeleteBehavior.Restrict);
+
                     b.HasOne("Inventory_Management.Domain.Entities.Expenses.ExpensePaymentMethod", "PaymentMethod")
                         .WithMany("Expenses")
                         .HasForeignKey("PaymentMethodId")
@@ -2721,7 +2793,20 @@ namespace Inventory_Management.Infrastructure.Migrations
                         .OnDelete(DeleteBehavior.Cascade)
                         .IsRequired();
 
+                    b.HasOne("Inventory_Management.Domain.Entities.AppUser", null)
+                        .WithMany()
+                        .HasForeignKey("OwnerUserId")
+                        .OnDelete(DeleteBehavior.Restrict);
+
                     b.Navigation("Expense");
+                });
+
+            modelBuilder.Entity("Inventory_Management.Domain.Entities.Expenses.ExpenseAuditLog", b =>
+                {
+                    b.HasOne("Inventory_Management.Domain.Entities.AppUser", null)
+                        .WithMany()
+                        .HasForeignKey("OwnerUserId")
+                        .OnDelete(DeleteBehavior.Restrict);
                 });
 
             modelBuilder.Entity("Inventory_Management.Domain.Entities.Expenses.ExpenseBudget", b =>
@@ -2731,7 +2816,36 @@ namespace Inventory_Management.Infrastructure.Migrations
                         .HasForeignKey("CategoryId")
                         .OnDelete(DeleteBehavior.Restrict);
 
+                    b.HasOne("Inventory_Management.Domain.Entities.AppUser", null)
+                        .WithMany()
+                        .HasForeignKey("OwnerUserId")
+                        .OnDelete(DeleteBehavior.Restrict);
+
                     b.Navigation("Category");
+                });
+
+            modelBuilder.Entity("Inventory_Management.Domain.Entities.Expenses.ExpenseCategory", b =>
+                {
+                    b.HasOne("Inventory_Management.Domain.Entities.AppUser", null)
+                        .WithMany()
+                        .HasForeignKey("OwnerUserId")
+                        .OnDelete(DeleteBehavior.Restrict);
+                });
+
+            modelBuilder.Entity("Inventory_Management.Domain.Entities.Expenses.ExpensePaymentMethod", b =>
+                {
+                    b.HasOne("Inventory_Management.Domain.Entities.AppUser", null)
+                        .WithMany()
+                        .HasForeignKey("OwnerUserId")
+                        .OnDelete(DeleteBehavior.Restrict);
+                });
+
+            modelBuilder.Entity("Inventory_Management.Domain.Entities.Expenses.ExpenseSettings", b =>
+                {
+                    b.HasOne("Inventory_Management.Domain.Entities.AppUser", null)
+                        .WithMany()
+                        .HasForeignKey("OwnerUserId")
+                        .OnDelete(DeleteBehavior.Restrict);
                 });
 
             modelBuilder.Entity("Inventory_Management.Domain.Entities.Expenses.RecurringExpense", b =>
@@ -2739,6 +2853,11 @@ namespace Inventory_Management.Infrastructure.Migrations
                     b.HasOne("Inventory_Management.Domain.Entities.Expenses.ExpenseCategory", "Category")
                         .WithMany("RecurringExpenses")
                         .HasForeignKey("CategoryId")
+                        .OnDelete(DeleteBehavior.Restrict);
+
+                    b.HasOne("Inventory_Management.Domain.Entities.AppUser", null)
+                        .WithMany()
+                        .HasForeignKey("OwnerUserId")
                         .OnDelete(DeleteBehavior.Restrict);
 
                     b.HasOne("Inventory_Management.Domain.Entities.Expenses.ExpensePaymentMethod", "PaymentMethod")

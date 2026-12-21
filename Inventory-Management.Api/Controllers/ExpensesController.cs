@@ -267,7 +267,7 @@ public class ExpensesController : ControllerBase
             var existing = await _expenseService.GetByIdAsync(id, actor, cancellationToken);
             if (existing == null) return NotFound(new { detail = "Expense not found." });
 
-            return Ok(await _auditService.GetLogsAsync("Expense", id, page: page, pageSize: pageSize, cancellationToken: cancellationToken));
+            return Ok(await _auditService.GetLogsAsync(actor, "Expense", id, page: page, pageSize: pageSize, cancellationToken: cancellationToken));
         }
         catch (UnauthorizedAccessException ex) { return StatusCode(StatusCodes.Status403Forbidden, new { detail = ex.Message }); }
     }
@@ -285,7 +285,8 @@ public class ExpensesController : ControllerBase
     {
         try
         {
-            return Ok(await _auditService.GetLogsAsync(entityType, null, startDate, endDate, page, pageSize, cancellationToken));
+            var actor = ExpenseAuthorizationHelper.BuildUserContext(User);
+            return Ok(await _auditService.GetLogsAsync(actor, entityType, null, startDate, endDate, page, pageSize, cancellationToken));
         }
         catch (UnauthorizedAccessException ex) { return StatusCode(StatusCodes.Status403Forbidden, new { detail = ex.Message }); }
     }
@@ -334,7 +335,8 @@ public class ExpensesController : ControllerBase
     {
         try
         {
-            return Ok(await _settingsService.GetSettingsAsync(cancellationToken));
+            var actor = ExpenseAuthorizationHelper.BuildUserContext(User);
+            return Ok(await _settingsService.GetSettingsAsync(actor, cancellationToken));
         }
         catch (UnauthorizedAccessException ex) { return StatusCode(StatusCodes.Status403Forbidden, new { detail = ex.Message }); }
     }

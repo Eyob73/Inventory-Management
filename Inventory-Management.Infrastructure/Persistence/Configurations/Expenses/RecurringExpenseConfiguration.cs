@@ -1,3 +1,4 @@
+using Inventory_Management.Domain.Entities;
 using Inventory_Management.Domain.Entities.Expenses;
 using Microsoft.EntityFrameworkCore;
 using Microsoft.EntityFrameworkCore.Metadata.Builders;
@@ -17,6 +18,7 @@ public class RecurringExpenseConfiguration : IEntityTypeConfiguration<RecurringE
 
         builder.HasKey(x => x.Id);
 
+        builder.Property(x => x.OwnerUserId).HasMaxLength(450);
         builder.Property(x => x.Title).IsRequired().HasMaxLength(200);
         builder.Property(x => x.Description).HasMaxLength(2000);
         builder.Property(x => x.ExpectedAmount).HasColumnType("numeric(18,2)").IsRequired();
@@ -30,6 +32,12 @@ public class RecurringExpenseConfiguration : IEntityTypeConfiguration<RecurringE
         builder.Property(x => x.CreatedByUserId).HasMaxLength(450);
         builder.Property(x => x.CreatedByName).HasMaxLength(200);
 
+        builder.HasOne<AppUser>()
+            .WithMany()
+            .HasForeignKey(x => x.OwnerUserId)
+            .OnDelete(DeleteBehavior.Restrict)
+            .IsRequired(false);
+
         builder.HasOne(x => x.Category)
             .WithMany(c => c.RecurringExpenses)
             .HasForeignKey(x => x.CategoryId)
@@ -40,10 +48,11 @@ public class RecurringExpenseConfiguration : IEntityTypeConfiguration<RecurringE
             .HasForeignKey(x => x.PaymentMethodId)
             .OnDelete(DeleteBehavior.Restrict);
 
-        builder.HasIndex(x => new { x.TenantId, x.Status, x.NextDueDate });
-        builder.HasIndex(x => new { x.TenantId, x.IdempotencyKey })
+        builder.HasIndex(x => new { x.TenantId, x.OwnerUserId, x.Status, x.NextDueDate });
+        builder.HasIndex(x => new { x.TenantId, x.OwnerUserId, x.IdempotencyKey })
             .IsUnique()
-            .HasFilter("\"TenantId\" IS NOT NULL AND \"IdempotencyKey\" IS NOT NULL");
+            .HasDatabaseName("IX_RecurringExpenses_TenantId_OwnerUserId_IdempotencyKey")
+            .HasFilter("\"TenantId\" IS NOT NULL AND \"OwnerUserId\" IS NOT NULL AND \"IdempotencyKey\" IS NOT NULL");
     }
 }
 

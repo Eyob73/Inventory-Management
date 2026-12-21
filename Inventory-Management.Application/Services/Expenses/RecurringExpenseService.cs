@@ -43,6 +43,7 @@ public class RecurringExpenseService : IRecurringExpenseService
     }
 
     public async Task<PagedExpenseResult<RecurringExpenseDto>> GetPagedAsync(
+        ExpenseAuthorizationHelper.ExpenseUserContext actor,
         RecurringExpenseStatus? status,
         Guid? categoryId,
         RecurrenceFrequency? frequency,
@@ -52,10 +53,12 @@ public class RecurringExpenseService : IRecurringExpenseService
         CancellationToken cancellationToken = default)
     {
         var tenantId = RequireTenantId();
+        var ownerUserId = ExpenseAuthorizationHelper.RequireOwnerUserId(actor);
+
         var query = _recurringRepo.Query().AsNoTracking()
             .Include(r => r.Category)
             .Include(r => r.PaymentMethod)
-            .Where(r => r.TenantId == tenantId);
+            .Where(r => r.TenantId == tenantId && r.OwnerUserId == ownerUserId);
 
         if (status.HasValue)
             query = query.Where(r => r.Status == status.Value);
@@ -88,7 +91,7 @@ public class RecurringExpenseService : IRecurringExpenseService
 
         var ids = items.Select(i => i.Id).ToList();
         var counts = await _expenseRepo.Query().AsNoTracking()
-            .Where(e => e.TenantId == tenantId && e.RecurringExpenseId != null && ids.Contains(e.RecurringExpenseId.Value))
+            .Where(e => e.TenantId == tenantId && e.OwnerUserId == ownerUserId && e.RecurringExpenseId != null && ids.Contains(e.RecurringExpenseId.Value))
             .GroupBy(e => e.RecurringExpenseId!.Value)
             .Select(g => new { Id = g.Key, Count = g.Count() })
             .ToDictionaryAsync(x => x.Id, x => x.Count, cancellationToken);
@@ -104,17 +107,21 @@ public class RecurringExpenseService : IRecurringExpenseService
         };
     }
 
-    public async Task<RecurringExpenseDto?> GetByIdAsync(Guid id, CancellationToken cancellationToken = default)
+    public async Task<RecurringExpenseDto?> GetByIdAsync(
+        Guid id,
+        ExpenseAuthorizationHelper.ExpenseUserContext actor,
+        CancellationToken cancellationToken = default)
     {
         var tenantId = RequireTenantId();
+        var ownerUserId = ExpenseAuthorizationHelper.RequireOwnerUserId(actor);
         var entity = await _recurringRepo.Query().AsNoTracking()
             .Include(r => r.Category)
             .Include(r => r.PaymentMethod)
-            .FirstOrDefaultAsync(r => r.TenantId == tenantId && r.Id == id, cancellationToken);
+            .FirstOrDefaultAsync(r => r.TenantId == tenantId && r.OwnerUserId == ownerUserId && r.Id == id, cancellationToken);
         if (entity == null) return null;
 
         var count = await _expenseRepo.Query().AsNoTracking()
-            .CountAsync(e => e.TenantId == tenantId && e.RecurringExpenseId == id, cancellationToken);
+            .CountAsync(e => e.TenantId == tenantId && e.OwnerUserId == ownerUserId && e.RecurringExpenseId == id, cancellationToken);
 
         return Map(entity, count, ExpenseDateRangeHelper.StartOfDay(DateTime.UtcNow));
     }
@@ -129,16 +136,17 @@ public class RecurringExpenseService : IRecurringExpenseService
             throw new ValidationException(validation.Errors);
 
         var tenantId = RequireTenantId();
+        var ownerUserId = ExpenseAuthorizationHelper.RequireOwnerUserId(actor);
         var cleanKey = string.IsNullOrWhiteSpace(dto.IdempotencyKey) ? null : dto.IdempotencyKey.Trim();
         if (cleanKey != null)
         {
             var existing = await _recurringRepo.Query().AsNoTracking()
-                .FirstOrDefaultAsync(r => r.TenantId == tenantId && r.IdempotencyKey == cleanKey, cancellationToken);
+                .FirstOrDefaultAsync(r => r.TenantId == tenantId && r.OwnerUserId == ownerUserId && r.IdempotencyKey == cleanKey, cancellationToken);
             if (existing != null)
-                return (await GetByIdAsync(existing.Id, cancellationToken))!;
+                return (await GetByIdAsync(existing.Id, actor, cancellationToken))!;
         }
 
-        await ValidateReferencesAsync(tenantId, dto.CategoryId, dto.PaymentMethodId, cancellationToken);
+        await ValidateReferencesAsync(tenantId, ownerUserId, dto.CategoryId, dto.PaymentMethodId, cancellationToken);
 
         var startDate = ExpenseDateRangeHelper.StartOfDay(dto.StartDate);
         var nextDue = dto.NextDueDate.HasValue ? ExpenseDateRangeHelper.StartOfDay(dto.NextDueDate.Value) : startDate;
@@ -147,6 +155,7 @@ public class RecurringExpenseService : IRecurringExpenseService
         var entity = new RecurringExpense
         {
             TenantId = tenantId,
+            OwnerUserId = ownerUserId,
             Title = dto.Title.Trim(),
             Description = dto.Description?.Trim(),
             CategoryId = dto.CategoryId,
@@ -166,7 +175,7 @@ public class RecurringExpenseService : IRecurringExpenseService
             AutoMarkPaid = dto.AutoMarkPaid,
             CatchUpMissedPeriods = dto.CatchUpMissedPeriods,
             IdempotencyKey = cleanKey,
-            CreatedByUserId = actor.UserId,
+            CreatedByUserId = ownerUserId,
             CreatedByName = actor.DisplayName,
             CreatedAt = DateTime.UtcNow
         };
@@ -174,12 +183,12 @@ public class RecurringExpenseService : IRecurringExpenseService
         await _recurringRepo.AddAsync(entity, cancellationToken);
         await _unitOfWork.SaveChangesAsync(cancellationToken);
 
-        await _audit.LogAsync(tenantId, "RecurringExpense", entity.Id, ExpenseAuditActions.Created,
+        await _audit.LogAsync(tenantId, ownerUserId, "RecurringExpense", entity.Id, ExpenseAuditActions.Created,
             $"Created recurring expense '{entity.Title}' ({entity.Frequency}, {entity.ExpectedAmount:N2})", actor,
             new { entity.Title, entity.ExpectedAmount, entity.Frequency, entity.StartDate, entity.NextDueDate, entity.AutoMarkPaid },
             cancellationToken);
 
-        return (await GetByIdAsync(entity.Id, cancellationToken))!;
+        return (await GetByIdAsync(entity.Id, actor, cancellationToken))!;
     }
 
     public async Task<RecurringExpenseDto?> UpdateAsync(
@@ -193,11 +202,12 @@ public class RecurringExpenseService : IRecurringExpenseService
             throw new ValidationException(validation.Errors);
 
         var tenantId = RequireTenantId();
+        var ownerUserId = ExpenseAuthorizationHelper.RequireOwnerUserId(actor);
         var entity = await _recurringRepo.Query()
-            .FirstOrDefaultAsync(r => r.TenantId == tenantId && r.Id == id, cancellationToken);
+            .FirstOrDefaultAsync(r => r.TenantId == tenantId && r.OwnerUserId == ownerUserId && r.Id == id, cancellationToken);
         if (entity == null) return null;
 
-        await ValidateReferencesAsync(tenantId, dto.CategoryId, dto.PaymentMethodId, cancellationToken);
+        await ValidateReferencesAsync(tenantId, ownerUserId, dto.CategoryId, dto.PaymentMethodId, cancellationToken);
 
         entity.Title = dto.Title.Trim();
         entity.Description = dto.Description?.Trim();
@@ -221,11 +231,11 @@ public class RecurringExpenseService : IRecurringExpenseService
 
         await _unitOfWork.SaveChangesAsync(cancellationToken);
 
-        await _audit.LogAsync(tenantId, "RecurringExpense", entity.Id, ExpenseAuditActions.Updated,
+        await _audit.LogAsync(tenantId, ownerUserId, "RecurringExpense", entity.Id, ExpenseAuditActions.Updated,
             $"Updated recurring expense '{entity.Title}'", actor,
             new { entity.ExpectedAmount, entity.Frequency, entity.NextDueDate, entity.EndDate }, cancellationToken);
 
-        return await GetByIdAsync(entity.Id, cancellationToken);
+        return await GetByIdAsync(entity.Id, actor, cancellationToken);
     }
 
     public async Task<bool> DeleteAsync(
@@ -234,14 +244,15 @@ public class RecurringExpenseService : IRecurringExpenseService
         CancellationToken cancellationToken = default)
     {
         var tenantId = RequireTenantId();
+        var ownerUserId = ExpenseAuthorizationHelper.RequireOwnerUserId(actor);
         var entity = await _recurringRepo.Query()
-            .FirstOrDefaultAsync(r => r.TenantId == tenantId && r.Id == id, cancellationToken);
+            .FirstOrDefaultAsync(r => r.TenantId == tenantId && r.OwnerUserId == ownerUserId && r.Id == id, cancellationToken);
         if (entity == null) return false;
 
         await _recurringRepo.SoftDeleteAsync(entity.Id, cancellationToken);
         await _unitOfWork.SaveChangesAsync(cancellationToken);
 
-        await _audit.LogAsync(tenantId, "RecurringExpense", entity.Id, ExpenseAuditActions.Deleted,
+        await _audit.LogAsync(tenantId, ownerUserId, "RecurringExpense", entity.Id, ExpenseAuditActions.Deleted,
             $"Deleted recurring expense template '{entity.Title}'", actor, null, cancellationToken);
 
         return true;
@@ -263,10 +274,11 @@ public class RecurringExpenseService : IRecurringExpenseService
         CancellationToken cancellationToken = default)
     {
         var tenantId = RequireTenantId();
+        var ownerUserId = ExpenseAuthorizationHelper.RequireOwnerUserId(actor);
         var template = await _recurringRepo.Query()
             .Include(r => r.Category)
             .Include(r => r.PaymentMethod)
-            .FirstOrDefaultAsync(r => r.TenantId == tenantId && r.Id == id, cancellationToken)
+            .FirstOrDefaultAsync(r => r.TenantId == tenantId && r.OwnerUserId == ownerUserId && r.Id == id, cancellationToken)
             ?? throw new KeyNotFoundException("Recurring expense template not found.");
 
         if (template.Status != RecurringExpenseStatus.Active)
@@ -276,6 +288,11 @@ public class RecurringExpenseService : IRecurringExpenseService
         return await ProcessSingleTemplateAsync(tenantId, template, targetDate, forceManualSingleIfFuture: true, actor, cancellationToken);
     }
 
+    /// <summary>
+    /// When <paramref name="actor"/> is supplied (manual HTTP trigger), processes ONLY that user's own due templates.
+    /// When <paramref name="actor"/> is null (background scheduler), processes templates strictly preserving each template's own OwnerUserId
+    /// and skips any template lacking a valid OwnerUserId.
+    /// </summary>
     public async Task<RecurringGenerationResultDto> ProcessDueForTenantAsync(
         Guid tenantId,
         DateTime? asOfDateUtc = null,
@@ -283,12 +300,24 @@ public class RecurringExpenseService : IRecurringExpenseService
         CancellationToken cancellationToken = default)
     {
         var asOf = ExpenseDateRangeHelper.StartOfDay(asOfDateUtc ?? DateTime.UtcNow);
-        var templates = await _recurringRepo.Query()
+        var query = _recurringRepo.Query()
             .IgnoreQueryFilters()
             .Include(r => r.Category)
             .Include(r => r.PaymentMethod)
-            .Where(r => r.TenantId == tenantId && !r.IsDeleted && r.Status == RecurringExpenseStatus.Active && r.AutoGenerate && r.NextDueDate <= asOf)
-            .ToListAsync(cancellationToken);
+            .Where(r => r.TenantId == tenantId
+                        && r.OwnerUserId != null
+                        && !r.IsDeleted
+                        && r.Status == RecurringExpenseStatus.Active
+                        && r.AutoGenerate
+                        && r.NextDueDate <= asOf);
+
+        if (actor != null)
+        {
+            var ownerUserId = ExpenseAuthorizationHelper.RequireOwnerUserId(actor);
+            query = query.Where(r => r.OwnerUserId == ownerUserId);
+        }
+
+        var templates = await query.ToListAsync(cancellationToken);
 
         var total = new RecurringGenerationResultDto();
         foreach (var template in templates)
@@ -313,6 +342,10 @@ public class RecurringExpenseService : IRecurringExpenseService
         CancellationToken cancellationToken)
     {
         var result = new RecurringGenerationResultDto { ProcessedTemplates = 1 };
+        if (string.IsNullOrWhiteSpace(template.OwnerUserId))
+            return result; // Never generate expenses with unknown ownership!
+
+        var ownerUserId = template.OwnerUserId;
         var anchorDay = template.StartDate.Day;
 
         if (template.NextDueDate > asOfDate && !forceManualSingleIfFuture)
@@ -328,7 +361,6 @@ public class RecurringExpenseService : IRecurringExpenseService
         }
         else if (!template.CatchUpMissedPeriods)
         {
-            // Safe missed period handling: skip stale past periods, only generate the most recent due period <= asOfDate.
             DateTime? latestDue = null;
             int safety = 0;
             while (cursor <= asOfDate && safety < 500)
@@ -363,6 +395,7 @@ public class RecurringExpenseService : IRecurringExpenseService
                 .IgnoreQueryFilters()
                 .AsNoTracking()
                 .AnyAsync(e => e.TenantId == tenantId
+                               && e.OwnerUserId == ownerUserId
                                && e.RecurringExpenseId == template.Id
                                && e.RecurringPeriodKey == periodKey,
                     cancellationToken);
@@ -374,9 +407,11 @@ public class RecurringExpenseService : IRecurringExpenseService
             }
 
             var status = template.AutoMarkPaid ? ExpenseStatus.Paid : ExpenseStatus.Unpaid;
+            // Always preserves original template owner's OwnerUserId!
             var expense = new Expense
             {
                 TenantId = tenantId,
+                OwnerUserId = ownerUserId,
                 Title = template.Title,
                 Description = template.Description,
                 CategoryId = template.CategoryId,
@@ -391,8 +426,8 @@ public class RecurringExpenseService : IRecurringExpenseService
                 RecurringExpenseId = template.Id,
                 RecurringPeriodKey = periodKey,
                 IdempotencyKey = $"recurring:{template.Id:N}:{periodKey}",
-                CreatedByUserId = actor?.UserId ?? template.CreatedByUserId ?? "system",
-                CreatedByName = actor?.DisplayName ?? "Recurring Scheduler",
+                CreatedByUserId = ownerUserId,
+                CreatedByName = template.CreatedByName ?? "Recurring Scheduler",
                 CreatedAt = DateTime.UtcNow
             };
 
@@ -403,7 +438,7 @@ public class RecurringExpenseService : IRecurringExpenseService
                     await _expenseRepo.AddAsync(expense, ct);
                     await _unitOfWork.SaveChangesAsync(ct);
 
-                    await _audit.LogAsync(tenantId, "Expense", expense.Id, ExpenseAuditActions.Generated,
+                    await _audit.LogAsync(tenantId, ownerUserId, "Expense", expense.Id, ExpenseAuditActions.Generated,
                         $"Generated {(status == ExpenseStatus.Paid ? "paid" : "unpaid due")} expense '{expense.Title}' for period {periodKey}",
                         actor, new { template.Id, periodKey, expense.Amount, Status = status.ToString() }, ct);
                 }, cancellationToken);
@@ -415,7 +450,6 @@ public class RecurringExpenseService : IRecurringExpenseService
             }
             catch (DbUpdateException)
             {
-                // Unique index (TenantId, RecurringExpenseId, RecurringPeriodKey) prevented a concurrent duplicate.
                 result.SkippedDuplicatesCount++;
             }
         }
@@ -426,7 +460,7 @@ public class RecurringExpenseService : IRecurringExpenseService
         if (template.EndDate.HasValue && template.NextDueDate > ExpenseDateRangeHelper.StartOfDay(template.EndDate.Value))
         {
             template.Status = RecurringExpenseStatus.Completed;
-            await _audit.LogAsync(tenantId, "RecurringExpense", template.Id, ExpenseAuditActions.Completed,
+            await _audit.LogAsync(tenantId, ownerUserId, "RecurringExpense", template.Id, ExpenseAuditActions.Completed,
                 $"Recurring expense '{template.Title}' reached its end date and completed.", actor, null, cancellationToken);
         }
 
@@ -442,8 +476,9 @@ public class RecurringExpenseService : IRecurringExpenseService
         CancellationToken cancellationToken)
     {
         var tenantId = RequireTenantId();
+        var ownerUserId = ExpenseAuthorizationHelper.RequireOwnerUserId(actor);
         var entity = await _recurringRepo.Query()
-            .FirstOrDefaultAsync(r => r.TenantId == tenantId && r.Id == id, cancellationToken);
+            .FirstOrDefaultAsync(r => r.TenantId == tenantId && r.OwnerUserId == ownerUserId && r.Id == id, cancellationToken);
         if (entity == null) return null;
 
         if (entity.Status == RecurringExpenseStatus.Terminated && newStatus == RecurringExpenseStatus.Active)
@@ -453,23 +488,27 @@ public class RecurringExpenseService : IRecurringExpenseService
         entity.UpdatedAt = DateTime.UtcNow;
         await _unitOfWork.SaveChangesAsync(cancellationToken);
 
-        await _audit.LogAsync(tenantId, "RecurringExpense", entity.Id, auditAction,
+        await _audit.LogAsync(tenantId, ownerUserId, "RecurringExpense", entity.Id, auditAction,
             $"{auditAction} recurring expense '{entity.Title}'", actor, new { Status = newStatus.ToString() }, cancellationToken);
 
-        return await GetByIdAsync(entity.Id, cancellationToken);
+        return await GetByIdAsync(entity.Id, actor, cancellationToken);
     }
 
-    private async Task ValidateReferencesAsync(Guid tenantId, Guid? categoryId, Guid? paymentMethodId, CancellationToken ct)
+    private async Task ValidateReferencesAsync(Guid tenantId, string ownerUserId, Guid? categoryId, Guid? paymentMethodId, CancellationToken ct)
     {
         if (categoryId.HasValue)
         {
-            var exists = await _categoryRepo.Query().AsNoTracking().AnyAsync(c => c.TenantId == tenantId && c.Id == categoryId.Value, ct);
-            if (!exists) throw new ArgumentException("Selected expense category was not found.");
+            var exists = await _categoryRepo.Query().AsNoTracking()
+                .AnyAsync(c => c.TenantId == tenantId && c.Id == categoryId.Value &&
+                               (c.OwnerUserId == ownerUserId || (c.OwnerUserId == null && c.IsSystemDefault)), ct);
+            if (!exists) throw new ArgumentException("Selected expense category was not found or belongs to another user.");
         }
         if (paymentMethodId.HasValue)
         {
-            var exists = await _methodRepo.Query().AsNoTracking().AnyAsync(m => m.TenantId == tenantId && m.Id == paymentMethodId.Value, ct);
-            if (!exists) throw new ArgumentException("Selected payment method was not found.");
+            var exists = await _methodRepo.Query().AsNoTracking()
+                .AnyAsync(m => m.TenantId == tenantId && m.Id == paymentMethodId.Value &&
+                               (m.OwnerUserId == ownerUserId || (m.OwnerUserId == null && m.IsSystemDefault)), ct);
+            if (!exists) throw new ArgumentException("Selected payment method was not found or belongs to another user.");
         }
     }
 
@@ -531,4 +570,3 @@ public class RecurringExpenseService : IRecurringExpenseService
         };
     }
 }
-

@@ -2,10 +2,11 @@ using Inventory_Management.Domain.Common;
 
 namespace Inventory_Management.Domain.Entities.Expenses;
 
-public class ExpenseSettings : IMultiTenant
+public class ExpenseSettings : IMultiTenant, IUserOwnedExpenseEntity
 {
     public Guid Id { get; set; } = Guid.NewGuid();
     public Guid? TenantId { get; set; }
+    public string? OwnerUserId { get; set; }
 
     public string CurrencyCode { get; set; } = "ETB";
     public decimal DefaultWarningThresholdPercent { get; set; } = 75.00m;

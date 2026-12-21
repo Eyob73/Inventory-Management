@@ -14,6 +14,7 @@ public interface IExpenseAuditService
 {
     Task LogAsync(
         Guid tenantId,
+        string? ownerUserId,
         string entityType,
         Guid entityId,
         string action,
@@ -23,6 +24,7 @@ public interface IExpenseAuditService
         CancellationToken cancellationToken = default);
 
     Task<PagedExpenseResult<ExpenseAuditLogDto>> GetLogsAsync(
+        ExpenseAuthorizationHelper.ExpenseUserContext actor,
         string? entityType = null,
         Guid? entityId = null,
         DateTime? startDate = null,
@@ -34,8 +36,8 @@ public interface IExpenseAuditService
 
 public interface IExpenseCategoryService
 {
-    Task<List<ExpenseCategoryDto>> GetAllAsync(bool includeInactive = true, CancellationToken cancellationToken = default);
-    Task<ExpenseCategoryDto?> GetByIdAsync(Guid id, CancellationToken cancellationToken = default);
+    Task<List<ExpenseCategoryDto>> GetAllAsync(ExpenseAuthorizationHelper.ExpenseUserContext actor, bool includeInactive = true, CancellationToken cancellationToken = default);
+    Task<ExpenseCategoryDto?> GetByIdAsync(Guid id, ExpenseAuthorizationHelper.ExpenseUserContext actor, CancellationToken cancellationToken = default);
     Task<ExpenseCategoryDto> CreateAsync(SaveExpenseCategoryDto dto, ExpenseAuthorizationHelper.ExpenseUserContext actor, CancellationToken cancellationToken = default);
     Task<ExpenseCategoryDto?> UpdateAsync(Guid id, SaveExpenseCategoryDto dto, ExpenseAuthorizationHelper.ExpenseUserContext actor, CancellationToken cancellationToken = default);
     Task<ExpenseCategoryDto?> ToggleActiveAsync(Guid id, ExpenseAuthorizationHelper.ExpenseUserContext actor, CancellationToken cancellationToken = default);
@@ -44,8 +46,8 @@ public interface IExpenseCategoryService
 
 public interface IExpensePaymentMethodService
 {
-    Task<List<ExpensePaymentMethodDto>> GetAllAsync(bool includeInactive = true, CancellationToken cancellationToken = default);
-    Task<ExpensePaymentMethodDto?> GetByIdAsync(Guid id, CancellationToken cancellationToken = default);
+    Task<List<ExpensePaymentMethodDto>> GetAllAsync(ExpenseAuthorizationHelper.ExpenseUserContext actor, bool includeInactive = true, CancellationToken cancellationToken = default);
+    Task<ExpensePaymentMethodDto?> GetByIdAsync(Guid id, ExpenseAuthorizationHelper.ExpenseUserContext actor, CancellationToken cancellationToken = default);
     Task<ExpensePaymentMethodDto> CreateAsync(SaveExpensePaymentMethodDto dto, ExpenseAuthorizationHelper.ExpenseUserContext actor, CancellationToken cancellationToken = default);
     Task<ExpensePaymentMethodDto?> UpdateAsync(Guid id, SaveExpensePaymentMethodDto dto, ExpenseAuthorizationHelper.ExpenseUserContext actor, CancellationToken cancellationToken = default);
     Task<ExpensePaymentMethodDto?> ToggleActiveAsync(Guid id, ExpenseAuthorizationHelper.ExpenseUserContext actor, CancellationToken cancellationToken = default);
@@ -69,8 +71,8 @@ public interface IExpenseService
 
 public interface IRecurringExpenseService
 {
-    Task<PagedExpenseResult<RecurringExpenseDto>> GetPagedAsync(RecurringExpenseStatus? status, Guid? categoryId, RecurrenceFrequency? frequency, string? search, int page = 1, int pageSize = 25, CancellationToken cancellationToken = default);
-    Task<RecurringExpenseDto?> GetByIdAsync(Guid id, CancellationToken cancellationToken = default);
+    Task<PagedExpenseResult<RecurringExpenseDto>> GetPagedAsync(ExpenseAuthorizationHelper.ExpenseUserContext actor, RecurringExpenseStatus? status, Guid? categoryId, RecurrenceFrequency? frequency, string? search, int page = 1, int pageSize = 25, CancellationToken cancellationToken = default);
+    Task<RecurringExpenseDto?> GetByIdAsync(Guid id, ExpenseAuthorizationHelper.ExpenseUserContext actor, CancellationToken cancellationToken = default);
     Task<RecurringExpenseDto> CreateAsync(SaveRecurringExpenseDto dto, ExpenseAuthorizationHelper.ExpenseUserContext actor, CancellationToken cancellationToken = default);
     Task<RecurringExpenseDto?> UpdateAsync(Guid id, SaveRecurringExpenseDto dto, ExpenseAuthorizationHelper.ExpenseUserContext actor, CancellationToken cancellationToken = default);
     Task<bool> DeleteAsync(Guid id, ExpenseAuthorizationHelper.ExpenseUserContext actor, CancellationToken cancellationToken = default);
@@ -83,12 +85,12 @@ public interface IRecurringExpenseService
 
 public interface IExpenseBudgetService
 {
-    Task<List<ExpenseBudgetDto>> GetAllAsync(Guid? categoryId = null, BudgetPeriodType? periodType = null, bool activeOnly = false, DateTime? referenceDate = null, CancellationToken cancellationToken = default);
-    Task<ExpenseBudgetDto?> GetByIdAsync(Guid id, CancellationToken cancellationToken = default);
+    Task<List<ExpenseBudgetDto>> GetAllAsync(ExpenseAuthorizationHelper.ExpenseUserContext actor, Guid? categoryId = null, BudgetPeriodType? periodType = null, bool activeOnly = false, DateTime? referenceDate = null, CancellationToken cancellationToken = default);
+    Task<ExpenseBudgetDto?> GetByIdAsync(Guid id, ExpenseAuthorizationHelper.ExpenseUserContext actor, CancellationToken cancellationToken = default);
     Task<ExpenseBudgetDto> CreateAsync(SaveExpenseBudgetDto dto, ExpenseAuthorizationHelper.ExpenseUserContext actor, CancellationToken cancellationToken = default);
     Task<ExpenseBudgetDto?> UpdateAsync(Guid id, SaveExpenseBudgetDto dto, ExpenseAuthorizationHelper.ExpenseUserContext actor, CancellationToken cancellationToken = default);
     Task<bool> DeleteAsync(Guid id, ExpenseAuthorizationHelper.ExpenseUserContext actor, CancellationToken cancellationToken = default);
-    Task<ExpenseBudgetSummaryDto> GetSummaryAsync(DateTime? referenceDate = null, CancellationToken cancellationToken = default);
+    Task<ExpenseBudgetSummaryDto> GetSummaryAsync(ExpenseAuthorizationHelper.ExpenseUserContext actor, DateTime? referenceDate = null, CancellationToken cancellationToken = default);
 }
 
 public interface IExpenseReportService
@@ -99,7 +101,6 @@ public interface IExpenseReportService
 
 public interface IExpenseSettingsService
 {
-    Task<ExpenseSettingsDto> GetSettingsAsync(CancellationToken cancellationToken = default);
+    Task<ExpenseSettingsDto> GetSettingsAsync(ExpenseAuthorizationHelper.ExpenseUserContext actor, CancellationToken cancellationToken = default);
     Task<ExpenseSettingsDto> UpdateSettingsAsync(UpdateExpenseSettingsDto dto, ExpenseAuthorizationHelper.ExpenseUserContext actor, CancellationToken cancellationToken = default);
 }
-

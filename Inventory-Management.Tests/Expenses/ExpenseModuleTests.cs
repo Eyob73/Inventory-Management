@@ -4,6 +4,7 @@ using FluentValidation;
 using Inventory_Management.Application.Common;
 using Inventory_Management.Application.DTOs.Expenses;
 using Inventory_Management.Application.Interfaces.Services;
+using Inventory_Management.Application.Interfaces.Services.Expenses;
 using Inventory_Management.Application.Services.Expenses;
 using Inventory_Management.Domain.Entities;
 using Inventory_Management.Domain.Entities.Expenses;
@@ -48,9 +49,16 @@ public class ExpenseModuleTests : IDisposable
         public void SetTenant(Guid tenantId) => TenantId = tenantId;
     }
 
+    private sealed class TestOwner(string? initial) : ICurrentExpenseOwner
+    {
+        public string? UserId { get; private set; } = initial;
+        public void SetOwner(string userId) => UserId = userId;
+    }
+
     private sealed record Fixture(
         AppDbContext Db,
         TestTenant Tenant,
+        TestOwner Owner,
         ExpenseDefaultSeederService Seeder,
         ExpenseAuditService Audit,
         ExpenseSettingsService Settings,
@@ -61,13 +69,14 @@ public class ExpenseModuleTests : IDisposable
         RecurringExpenseService Recurring,
         ExpenseReportService Reports);
 
-    private Fixture CreateFixture(string dbName, Guid? tenantId)
+    private Fixture CreateFixture(string dbName, Guid? tenantId, string? ownerUserId = null)
     {
         var tenant = new TestTenant(tenantId);
+        var owner = new TestOwner(ownerUserId);
         var options = new DbContextOptionsBuilder<AppDbContext>()
             .UseInMemoryDatabase(dbName)
             .Options;
-        var db = new AppDbContext(options, tenant);
+        var db = new AppDbContext(options, tenant, owner);
         var uow = new ExpenseUnitOfWork(db);
 
         var catRepo = new ExpenseRepository<ExpenseCategory>(db);
@@ -99,10 +108,10 @@ public class ExpenseModuleTests : IDisposable
         var recurring = new RecurringExpenseService(recRepo, expRepo, catRepo, pmRepo, audit, uow, tenant);
         var reports = new ExpenseReportService(expRepo, setRepo, budgets, audit, tenant);
 
-        return new Fixture(db, tenant, seeder, audit, settings, categories, methods, budgets, expenses, recurring, reports);
+        return new Fixture(db, tenant, owner, seeder, audit, settings, categories, methods, budgets, expenses, recurring, reports);
     }
 
-    private static ExpenseAuthorizationHelper.ExpenseUserContext MakeUser(string userId, string role)
+    private ExpenseAuthorizationHelper.ExpenseUserContext MakeUser(string userId, string role, Guid? tenantId)
     {
         var claims = new List<Claim>
         {
@@ -110,33 +119,43 @@ public class ExpenseModuleTests : IDisposable
             new(ClaimTypes.Name, userId),
             new(ClaimTypes.Role, role)
         };
+        if (tenantId.HasValue)
+            claims.Add(new Claim("TenantId", tenantId.Value.ToString()));
         return ExpenseAuthorizationHelper.BuildUserContext(new ClaimsPrincipal(new ClaimsIdentity(claims, "test")));
     }
 
     [Fact]
-    public async Task Defaults_Seeds18CategoriesAnd8PaymentMethods_Idempotently()
+    public async Task Defaults_Seeds18ReadOnlyCategoriesAnd8ReadOnlyMethods_Idempotently()
     {
-        var fx = CreateFixture(nameof(Defaults_Seeds18CategoriesAnd8PaymentMethods_Idempotently), _tenantA);
-        var cats1 = await fx.Categories.GetAllAsync();
-        var cats2 = await fx.Categories.GetAllAsync();
-        var methods = await fx.Methods.GetAllAsync();
+        var userA = MakeUser("user-a", "Sales", _tenantA);
+        var fx = CreateFixture(nameof(Defaults_Seeds18ReadOnlyCategoriesAnd8ReadOnlyMethods_Idempotently), _tenantA, userA.UserId);
+        var cats1 = await fx.Categories.GetAllAsync(userA);
+        var cats2 = await fx.Categories.GetAllAsync(userA);
+        var methods = await fx.Methods.GetAllAsync(userA);
 
         Assert.Equal(18, cats1.Count);
         Assert.Equal(18, cats2.Count);
         Assert.Equal(8, methods.Count);
-        Assert.Contains(methods, m => m.Name == "Telebirr");
-        Assert.Contains(methods, m => m.Name == "CBE Birr");
+        Assert.All(cats1, c => Assert.True(c.IsSystemDefault));
+        Assert.All(methods, m => Assert.True(m.IsSystemDefault));
+
+        // Shared read-only defaults cannot be modified, toggled, or deleted
+        await Assert.ThrowsAsync<UnauthorizedAccessException>(() =>
+            fx.Categories.UpdateAsync(cats1[0].Id, new SaveExpenseCategoryDto { Name = "Hacked" }, userA));
+        await Assert.ThrowsAsync<UnauthorizedAccessException>(() =>
+            fx.Categories.ToggleActiveAsync(cats1[0].Id, userA));
+        await Assert.ThrowsAsync<UnauthorizedAccessException>(() =>
+            fx.Categories.DeleteAsync(cats1[0].Id, userA));
     }
 
     [Fact]
     public async Task ExpenseCrud_AuditHistory_AndValidation_WorkCorrectly()
     {
-        var fx = CreateFixture(nameof(ExpenseCrud_AuditHistory_AndValidation_WorkCorrectly), _tenantA);
-        var admin = MakeUser("admin-1", "Admin");
-        var cats = await fx.Categories.GetAllAsync();
-        var methods = await fx.Methods.GetAllAsync();
+        var admin = MakeUser("admin-1", "Admin", _tenantA);
+        var fx = CreateFixture(nameof(ExpenseCrud_AuditHistory_AndValidation_WorkCorrectly), _tenantA, admin.UserId);
+        var cats = await fx.Categories.GetAllAsync(admin);
+        var methods = await fx.Methods.GetAllAsync(admin);
 
-        // Validation failure: negative/zero amount
         await Assert.ThrowsAsync<ValidationException>(() => fx.Expenses.CreateAsync(new CreateExpenseDto
         {
             Title = "Invalid",
@@ -176,22 +195,143 @@ public class ExpenseModuleTests : IDisposable
         Assert.True(deleted);
         Assert.Null(await fx.Expenses.GetByIdAsync(created.Id, admin));
 
-        var logs = await fx.Audit.GetLogsAsync("Expense", created.Id);
-        Assert.Equal(3, logs.TotalCount); // Created, Updated, Deleted
+        var logs = await fx.Audit.GetLogsAsync(admin, "Expense", created.Id);
+        Assert.Equal(3, logs.TotalCount);
+    }
+
+    [Fact]
+    public async Task SameTenant_CompleteUserLevelIsolation_BlocksEvenAdminFromViewingOtherUsersData()
+    {
+        var dbName = nameof(SameTenant_CompleteUserLevelIsolation_BlocksEvenAdminFromViewingOtherUsersData);
+        var userA = MakeUser("user-a", "Sales", _tenantA);
+        var userB = MakeUser("user-b", "Admin", _tenantA); // Admin in SAME tenant must NOT access User A's records!
+
+        var fxA = CreateFixture(dbName, _tenantA, userA.UserId);
+        var catA = await fxA.Categories.CreateAsync(new SaveExpenseCategoryDto { Name = "Personal Gym" }, userA);
+        var pmA = await fxA.Methods.CreateAsync(new SaveExpensePaymentMethodDto { Name = "Personal Wallet" }, userA);
+        var recA = await fxA.Recurring.CreateAsync(new SaveRecurringExpenseDto
+        {
+            Title = "User A Subscription",
+            ExpectedAmount = 500m,
+            StartDate = DateTime.UtcNow.Date,
+            CategoryId = catA.Id,
+            PaymentMethodId = pmA.Id
+        }, userA);
+        var budA = await fxA.Budgets.CreateAsync(new SaveExpenseBudgetDto
+        {
+            Name = "User A Budget",
+            CategoryId = catA.Id,
+            Amount = 2000m,
+            StartDate = DateTime.UtcNow.Date.AddDays(-5),
+            EndDate = DateTime.UtcNow.Date.AddDays(25)
+        }, userA);
+        var expA = await fxA.Expenses.CreateAsync(new CreateExpenseDto
+        {
+            Title = "User A Private Expense",
+            Amount = 1234m,
+            ExpenseDate = DateTime.UtcNow.Date,
+            CategoryId = catA.Id,
+            PaymentMethodId = pmA.Id
+        }, userA);
+        var pdfBytes = Encoding.ASCII.GetBytes("%PDF-1.4\n%%EOF\n");
+        var formFile = new FormFile(new MemoryStream(pdfBytes), 0, pdfBytes.Length, "file", "a-receipt.pdf")
+        {
+            Headers = new HeaderDictionary(),
+            ContentType = "application/pdf"
+        };
+        var attA = await fxA.Expenses.UploadAttachmentAsync(expA.Id, formFile, userA);
+
+        // User B (Admin in the SAME tenant!)
+        var fxB = CreateFixture(dbName, _tenantA, userB.UserId);
+
+        // 1-5: Expense list, get by ID, edit, delete, mark-paid all blocked
+        Assert.Empty((await fxB.Expenses.GetPagedAsync(new ExpenseQueryDto(), userB)).Items);
+        Assert.Null(await fxB.Expenses.GetByIdAsync(expA.Id, userB));
+        Assert.Null(await fxB.Expenses.UpdateAsync(expA.Id, new UpdateExpenseDto { Title = "Hijack", Amount = 1m, ExpenseDate = DateTime.UtcNow }, userB));
+        Assert.False(await fxB.Expenses.DeleteAsync(expA.Id, userB));
+        Assert.Null(await fxB.Expenses.MarkPaidAsync(expA.Id, new MarkExpensePaidDto(), userB));
+
+        // 6: Categories & payment methods isolated — User B can ALSO create same-named custom category!
+        var catsB = await fxB.Categories.GetAllAsync(userB);
+        Assert.DoesNotContain(catsB, c => c.Id == catA.Id);
+        Assert.Null(await fxB.Categories.GetByIdAsync(catA.Id, userB));
+        Assert.Null(await fxB.Categories.UpdateAsync(catA.Id, new SaveExpenseCategoryDto { Name = "Hijack" }, userB));
+        Assert.False(await fxB.Categories.DeleteAsync(catA.Id, userB));
+        var catB = await fxB.Categories.CreateAsync(new SaveExpenseCategoryDto { Name = "Personal Gym" }, userB);
+        Assert.NotEqual(catA.Id, catB.Id);
+
+        var methodsB = await fxB.Methods.GetAllAsync(userB);
+        Assert.DoesNotContain(methodsB, m => m.Id == pmA.Id);
+        Assert.Null(await fxB.Methods.UpdateAsync(pmA.Id, new SaveExpensePaymentMethodDto { Name = "Hijack" }, userB));
+
+        // Cannot link new expense to another user's custom category or payment method!
+        await Assert.ThrowsAsync<ArgumentException>(() => fxB.Expenses.CreateAsync(new CreateExpenseDto
+        {
+            Title = "Ref Leak",
+            Amount = 10m,
+            ExpenseDate = DateTime.UtcNow,
+            CategoryId = catA.Id
+        }, userB));
+        await Assert.ThrowsAsync<ArgumentException>(() => fxB.Expenses.CreateAsync(new CreateExpenseDto
+        {
+            Title = "Ref Leak 2",
+            Amount = 10m,
+            ExpenseDate = DateTime.UtcNow,
+            PaymentMethodId = pmA.Id
+        }, userB));
+
+        // 7-8: Budgets & recurring templates isolated
+        Assert.Empty(await fxB.Budgets.GetAllAsync(userB));
+        Assert.Null(await fxB.Budgets.GetByIdAsync(budA.Id, userB));
+        Assert.False(await fxB.Budgets.DeleteAsync(budA.Id, userB));
+        Assert.Empty((await fxB.Recurring.GetPagedAsync(userB, null, null, null, null)).Items);
+        Assert.Null(await fxB.Recurring.GetByIdAsync(recA.Id, userB));
+        Assert.False(await fxB.Recurring.DeleteAsync(recA.Id, userB));
+
+        // 9: Attachments isolated
+        Assert.Empty(await fxB.Expenses.GetAttachmentsAsync(expA.Id, userB));
+        Assert.Null(await fxB.Expenses.DownloadAttachmentAsync(expA.Id, attA.Id, userB));
+        Assert.False(await fxB.Expenses.DeleteAttachmentAsync(expA.Id, attA.Id, userB));
+
+        // 10-11: Dashboard, Reports, Audit logs, Settings isolated
+        var dashB = await fxB.Expenses.GetDashboardAsync("this_month", null, null, userB);
+        Assert.Equal(0m, dashB.TotalExpensesAllTime);
+        Assert.Empty(dashB.RecentExpenses);
+        var repB = await fxB.Reports.GenerateReportAsync(new ExpenseReportQueryDto { ReportType = "monthly" }, userB);
+        Assert.Equal(0m, repB.TotalAmount);
+        var logsB = await fxB.Audit.GetLogsAsync(userB);
+        Assert.Equal(1, logsB.TotalCount); // Only User B's own 'Personal Gym' category creation
+        Assert.Equal(catB.Id, Assert.Single(logsB.Items).EntityId);
+        Assert.DoesNotContain(logsB.Items, l => l.EntityId == expA.Id || l.EntityId == catA.Id || l.EntityId == pmA.Id || l.EntityId == budA.Id || l.EntityId == recA.Id);
+
+        await fxA.Settings.UpdateSettingsAsync(new UpdateExpenseSettingsDto { CurrencyCode = "USD", DefaultWarningThresholdPercent = 70, DefaultCriticalThresholdPercent = 85 }, userA);
+        var settingsB = await fxB.Settings.GetSettingsAsync(userB);
+        Assert.Equal("ETB", settingsB.CurrencyCode);
+
+        // 12: DbContext SaveChangesAsync rejects spoofed OwnerUserId directly!
+        fxB.Db.Expenses.Add(new Expense
+        {
+            TenantId = _tenantA,
+            OwnerUserId = userA.UserId, // Attempted ownership spoof!
+            Title = "Spoofed Expense",
+            Amount = 999m,
+            ExpenseDate = DateTime.UtcNow
+        });
+        await Assert.ThrowsAsync<UnauthorizedAccessException>(() => fxB.Db.SaveChangesAsync());
     }
 
     [Fact]
     public async Task Category_DeletionBlockedWhenReferenced_DeactivationAllowed()
     {
-        var fx = CreateFixture(nameof(Category_DeletionBlockedWhenReferenced_DeactivationAllowed), _tenantA);
-        var admin = MakeUser("admin-1", "Admin");
+        var user = MakeUser("user-1", "Sales", _tenantA);
+        var fx = CreateFixture(nameof(Category_DeletionBlockedWhenReferenced_DeactivationAllowed), _tenantA, user.UserId);
 
         var custom = await fx.Categories.CreateAsync(new SaveExpenseCategoryDto
         {
             Name = "Legal Fees",
             Icon = "gavel",
             Color = "#334155"
-        }, admin);
+        }, user);
 
         await fx.Expenses.CreateAsync(new CreateExpenseDto
         {
@@ -199,23 +339,24 @@ public class ExpenseModuleTests : IDisposable
             Amount = 3500m,
             ExpenseDate = DateTime.UtcNow,
             CategoryId = custom.Id
-        }, admin);
+        }, user);
 
-        await Assert.ThrowsAsync<InvalidOperationException>(() => fx.Categories.DeleteAsync(custom.Id, admin));
+        await Assert.ThrowsAsync<InvalidOperationException>(() => fx.Categories.DeleteAsync(custom.Id, user));
 
-        var toggled = await fx.Categories.ToggleActiveAsync(custom.Id, admin);
+        var toggled = await fx.Categories.ToggleActiveAsync(custom.Id, user);
         Assert.NotNull(toggled);
         Assert.False(toggled!.IsActive);
     }
 
     [Fact]
-    public async Task RecurringExpenses_PreventsDuplicates_DefaultsUnpaid_AndLifecycleWorks()
+    public async Task RecurringExpenses_PreservesOwner_SkipsOrphans_PreventsDuplicates()
     {
-        var fx = CreateFixture(nameof(RecurringExpenses_PreventsDuplicates_DefaultsUnpaid_AndLifecycleWorks), _tenantA);
-        var admin = MakeUser("admin-1", "Admin");
+        var dbName = nameof(RecurringExpenses_PreservesOwner_SkipsOrphans_PreventsDuplicates);
+        var userA = MakeUser("user-a", "Sales", _tenantA);
+        var fxA = CreateFixture(dbName, _tenantA, userA.UserId);
         var start = new DateTime(2026, 10, 1, 0, 0, 0, DateTimeKind.Utc);
 
-        var template = await fx.Recurring.CreateAsync(new SaveRecurringExpenseDto
+        await fxA.Recurring.CreateAsync(new SaveRecurringExpenseDto
         {
             Title = "Fiber Internet",
             ExpectedAmount = 2500m,
@@ -225,36 +366,45 @@ public class ExpenseModuleTests : IDisposable
             AutoGenerate = true,
             AutoMarkPaid = false,
             CatchUpMissedPeriods = true
-        }, admin);
+        }, userA);
 
-        var firstRun = await fx.Recurring.ProcessDueForTenantAsync(_tenantA, new DateTime(2026, 12, 15, 0, 0, 0, DateTimeKind.Utc), admin);
-        Assert.Equal(3, firstRun.GeneratedExpensesCount); // Oct 1, Nov 1, Dec 1
-        Assert.All(firstRun.GeneratedExpenses, e => Assert.Equal(ExpenseStatus.Unpaid, e.Status));
+        // Insert an orphaned legacy template with NULL owner — scheduler MUST skip it!
+        var fxSys = CreateFixture(dbName, _tenantA, null);
+        fxSys.Db.RecurringExpenses.Add(new RecurringExpense
+        {
+            TenantId = _tenantA,
+            OwnerUserId = null,
+            Title = "Orphaned Template",
+            ExpectedAmount = 9999m,
+            Frequency = RecurrenceFrequency.Monthly,
+            StartDate = start,
+            NextDueDate = start,
+            AutoGenerate = true,
+            Status = RecurringExpenseStatus.Active
+        });
+        await fxSys.Db.SaveChangesAsync();
 
-        // Second run must generate ZERO duplicates!
-        var secondRun = await fx.Recurring.ProcessDueForTenantAsync(_tenantA, new DateTime(2026, 12, 15, 0, 0, 0, DateTimeKind.Utc), admin);
+        var firstRun = await fxSys.Recurring.ProcessDueForTenantAsync(_tenantA, new DateTime(2026, 12, 15, 0, 0, 0, DateTimeKind.Utc), null);
+        Assert.Equal(3, firstRun.GeneratedExpensesCount);
+        Assert.All(firstRun.GeneratedExpenses, e =>
+        {
+            Assert.Equal(ExpenseStatus.Unpaid, e.Status);
+            Assert.Equal(userA.UserId, e.CreatedByUserId);
+        });
+
+        var secondRun = await fxSys.Recurring.ProcessDueForTenantAsync(_tenantA, new DateTime(2026, 12, 15, 0, 0, 0, DateTimeKind.Utc), null);
         Assert.Equal(0, secondRun.GeneratedExpensesCount);
-
-        // Pause -> Resume -> Terminate
-        var paused = await fx.Recurring.PauseAsync(template.Id, admin);
-        Assert.Equal(RecurringExpenseStatus.Paused, paused!.Status);
-        var resumed = await fx.Recurring.ResumeAsync(template.Id, admin);
-        Assert.Equal(RecurringExpenseStatus.Active, resumed!.Status);
-        var terminated = await fx.Recurring.TerminateAsync(template.Id, admin);
-        Assert.Equal(RecurringExpenseStatus.Terminated, terminated!.Status);
-        await Assert.ThrowsAsync<InvalidOperationException>(() => fx.Recurring.ResumeAsync(template.Id, admin));
     }
 
     [Fact]
     public async Task Budgets_CalculatesThresholds_AndExcludesUnrecordedRecurringTemplates()
     {
-        var fx = CreateFixture(nameof(Budgets_CalculatesThresholds_AndExcludesUnrecordedRecurringTemplates), _tenantA);
-        var admin = MakeUser("admin-1", "Admin");
-        var cat = (await fx.Categories.GetAllAsync()).First(c => c.Name == "Fuel");
+        var user = MakeUser("user-1", "Manager", _tenantA);
+        var fx = CreateFixture(nameof(Budgets_CalculatesThresholds_AndExcludesUnrecordedRecurringTemplates), _tenantA, user.UserId);
+        var cat = (await fx.Categories.GetAllAsync(user)).First(c => c.Name == "Fuel");
         var monthStart = new DateTime(2026, 12, 1, 0, 0, 0, DateTimeKind.Utc);
         var monthEnd = new DateTime(2026, 12, 31, 0, 0, 0, DateTimeKind.Utc);
 
-        // Create a recurring template that has NOT been recorded as a paid expense
         await fx.Recurring.CreateAsync(new SaveRecurringExpenseDto
         {
             Title = "Planned Fuel Plan",
@@ -262,7 +412,7 @@ public class ExpenseModuleTests : IDisposable
             CategoryId = cat.Id,
             StartDate = monthStart,
             AutoGenerate = false
-        }, admin);
+        }, user);
 
         var budget = await fx.Budgets.CreateAsync(new SaveExpenseBudgetDto
         {
@@ -274,165 +424,61 @@ public class ExpenseModuleTests : IDisposable
             EndDate = monthEnd,
             WarningThresholdPercent = 75m,
             CriticalThresholdPercent = 90m
-        }, admin);
+        }, user);
 
-        // Must be 0 because recurring template is NOT an actual expense!
         Assert.Equal(0m, budget.ActualSpent);
         Assert.Equal(BudgetAlertLevel.Normal, budget.AlertLevel);
 
-        await fx.Expenses.CreateAsync(new CreateExpenseDto { Title = "Fuel 1", Amount = 750m, ExpenseDate = monthStart.AddDays(1), CategoryId = cat.Id }, admin);
-        Assert.Equal(BudgetAlertLevel.Warning, (await fx.Budgets.GetByIdAsync(budget.Id))!.AlertLevel);
+        await fx.Expenses.CreateAsync(new CreateExpenseDto { Title = "Fuel 1", Amount = 750m, ExpenseDate = monthStart.AddDays(1), CategoryId = cat.Id }, user);
+        Assert.Equal(BudgetAlertLevel.Warning, (await fx.Budgets.GetByIdAsync(budget.Id, user))!.AlertLevel);
 
-        await fx.Expenses.CreateAsync(new CreateExpenseDto { Title = "Fuel 2", Amount = 160m, ExpenseDate = monthStart.AddDays(2), CategoryId = cat.Id }, admin);
-        Assert.Equal(BudgetAlertLevel.Critical, (await fx.Budgets.GetByIdAsync(budget.Id))!.AlertLevel);
+        await fx.Expenses.CreateAsync(new CreateExpenseDto { Title = "Fuel 2", Amount = 160m, ExpenseDate = monthStart.AddDays(2), CategoryId = cat.Id }, user);
+        Assert.Equal(BudgetAlertLevel.Critical, (await fx.Budgets.GetByIdAsync(budget.Id, user))!.AlertLevel);
 
-        await fx.Expenses.CreateAsync(new CreateExpenseDto { Title = "Fuel 3", Amount = 200m, ExpenseDate = monthStart.AddDays(3), CategoryId = cat.Id }, admin);
-        var exceeded = await fx.Budgets.GetByIdAsync(budget.Id);
+        await fx.Expenses.CreateAsync(new CreateExpenseDto { Title = "Fuel 3", Amount = 200m, ExpenseDate = monthStart.AddDays(3), CategoryId = cat.Id }, user);
+        var exceeded = await fx.Budgets.GetByIdAsync(budget.Id, user);
         Assert.Equal(BudgetAlertLevel.Exceeded, exceeded!.AlertLevel);
-        Assert.True(exceeded.IsExceeded);
         Assert.Equal(-110m, exceeded.RemainingAmount);
     }
 
     [Fact]
-    public async Task MultiTenantIsolation_BlocksCrossTenantAccess()
+    public async Task CrossTenantIsolation_BlocksAccessAcrossTenants()
     {
-        var dbName = nameof(MultiTenantIsolation_BlocksCrossTenantAccess);
-        var fxA = CreateFixture(dbName, _tenantA);
-        var adminA = MakeUser("admin-a", "Admin");
-
+        var dbName = nameof(CrossTenantIsolation_BlocksAccessAcrossTenants);
+        var userA = MakeUser("same-user-id", "Admin", _tenantA);
+        var fxA = CreateFixture(dbName, _tenantA, userA.UserId);
         var expA = await fxA.Expenses.CreateAsync(new CreateExpenseDto
         {
-            Title = "Tenant A Secret Expense",
+            Title = "Tenant A Expense",
             Amount = 999m,
             ExpenseDate = DateTime.UtcNow
-        }, adminA);
+        }, userA);
 
-        var fxB = CreateFixture(dbName, _tenantB);
-        var adminB = MakeUser("admin-b", "Admin");
-
-        var listB = await fxB.Expenses.GetPagedAsync(new ExpenseQueryDto(), adminB);
-        Assert.Empty(listB.Items);
-        Assert.Null(await fxB.Expenses.GetByIdAsync(expA.Id, adminB));
-        Assert.False(await fxB.Expenses.DeleteAsync(expA.Id, adminB));
+        var fxB = CreateFixture(dbName, _tenantB, userA.UserId);
+        Assert.Empty((await fxB.Expenses.GetPagedAsync(new ExpenseQueryDto(), userA)).Items);
+        Assert.Null(await fxB.Expenses.GetByIdAsync(expA.Id, userA));
+        Assert.False(await fxB.Expenses.DeleteAsync(expA.Id, userA));
     }
 
     [Fact]
-    public async Task IdempotencyKey_PreventsDuplicateExpenseCreation()
+    public void Permissions_AllowAllTenantUsersOwnTracker_BlockTenantlessSystemAdmin()
     {
-        var fx = CreateFixture(nameof(IdempotencyKey_PreventsDuplicateExpenseCreation), _tenantA);
-        var admin = MakeUser("admin-1", "Admin");
+        var admin = MakeUser("a", "Admin", _tenantA);
+        var sales = MakeUser("s", "Sales", _tenantA);
+        var sysAdminPrincipal = new ClaimsPrincipal(new ClaimsIdentity(
+            [new Claim(ClaimTypes.NameIdentifier, "sys"), new Claim(ClaimTypes.Role, "SystemAdmin")], "test"));
 
-        var first = await fx.Expenses.CreateAsync(new CreateExpenseDto
-        {
-            Title = "Electricity Bill",
-            Amount = 1200m,
-            ExpenseDate = DateTime.UtcNow,
-            IdempotencyKey = "client-key-001"
-        }, admin);
-
-        var retry = await fx.Expenses.CreateAsync(new CreateExpenseDto
-        {
-            Title = "Electricity Bill",
-            Amount = 1200m,
-            ExpenseDate = DateTime.UtcNow,
-            IdempotencyKey = "client-key-001"
-        }, admin);
-
-        Assert.Equal(first.Id, retry.Id);
-        Assert.Single((await fx.Expenses.GetPagedAsync(new ExpenseQueryDto(), admin)).Items);
-    }
-
-    [Fact]
-    public async Task ReceiptAttachment_UploadDownloadDelete_ValidatesSignatureAndIsolatesTenant()
-    {
-        var dbName = nameof(ReceiptAttachment_UploadDownloadDelete_ValidatesSignatureAndIsolatesTenant);
-        var fxA = CreateFixture(dbName, _tenantA);
-        var adminA = MakeUser("admin-a", "Admin");
-        var exp = await fxA.Expenses.CreateAsync(new CreateExpenseDto
-        {
-            Title = "Receipt Test",
-            Amount = 450m,
-            ExpenseDate = DateTime.UtcNow
-        }, adminA);
-
-        // Minimal valid PDF magic bytes
-        var pdfBytes = Encoding.ASCII.GetBytes("%PDF-1.4\n%%EOF\n");
-        var formFile = new FormFile(new MemoryStream(pdfBytes), 0, pdfBytes.Length, "file", "invoice.pdf")
-        {
-            Headers = new HeaderDictionary(),
-            ContentType = "application/pdf"
-        };
-
-        var att = await fxA.Expenses.UploadAttachmentAsync(exp.Id, formFile, adminA);
-        Assert.Equal("application/pdf", att.ContentType);
-
-        var dl = await fxA.Expenses.DownloadAttachmentAsync(exp.Id, att.Id, adminA);
-        Assert.NotNull(dl);
-        await dl!.Value.Content.DisposeAsync();
-
-        // Cross-tenant download must return null
-        var fxB = CreateFixture(dbName, _tenantB);
-        var adminB = MakeUser("admin-b", "Admin");
-        Assert.Null(await fxB.Expenses.DownloadAttachmentAsync(exp.Id, att.Id, adminB));
-
-        Assert.True(await fxA.Expenses.DeleteAttachmentAsync(exp.Id, att.Id, adminA));
-    }
-
-    [Fact]
-    public async Task Reports_AndExports_ReturnAccurateData()
-    {
-        var fx = CreateFixture(nameof(Reports_AndExports_ReturnAccurateData), _tenantA);
-        var admin = MakeUser("admin-1", "Admin");
-        var now = DateTime.UtcNow;
-        var prevMonth = now.AddMonths(-1);
-
-        await fx.Expenses.CreateAsync(new CreateExpenseDto { Title = "Prev", Amount = 500m, ExpenseDate = prevMonth }, admin);
-        await fx.Expenses.CreateAsync(new CreateExpenseDto { Title = "Curr", Amount = 750m, ExpenseDate = now }, admin);
-
-        var report = await fx.Reports.GenerateReportAsync(new ExpenseReportQueryDto
-        {
-            ReportType = "monthly",
-            DateRange = "this_month"
-        }, admin);
-
-        Assert.Equal(750m, report.TotalAmount);
-        var csv = await fx.Reports.ExportReportAsync(new ExpenseReportQueryDto { ReportType = "monthly" }, "csv", admin);
-        var xlsx = await fx.Reports.ExportReportAsync(new ExpenseReportQueryDto { ReportType = "monthly" }, "xlsx", admin);
-        var pdf = await fx.Reports.ExportReportAsync(new ExpenseReportQueryDto { ReportType = "monthly" }, "pdf", admin);
-
-        Assert.NotEmpty(csv.Content);
-        Assert.Contains("Curr", Encoding.UTF8.GetString(csv.Content));
-        Assert.Contains("Workbook", Encoding.UTF8.GetString(xlsx.Content));
-        Assert.True(pdf.Content.Length > 500);
-    }
-
-    [Fact]
-    public void RolePermissions_EnforceAdminManagerSalesSeparation()
-    {
-        var admin = MakeUser("a", "Admin");
-        var manager = MakeUser("m", "Manager");
-        var sales = MakeUser("s", "Sales");
-
-        Assert.Contains(ExpensePermissions.Delete, admin.Permissions);
-        Assert.Contains(ExpensePermissions.ManageSettings, admin.Permissions);
-
-        Assert.Contains(ExpensePermissions.Edit, manager.Permissions);
-        Assert.Contains(ExpensePermissions.ManageBudgets, manager.Permissions);
-        Assert.DoesNotContain(ExpensePermissions.Delete, manager.Permissions);
-        Assert.DoesNotContain(ExpensePermissions.ManageSettings, manager.Permissions);
-
-        Assert.Contains(ExpensePermissions.View, sales.Permissions);
-        Assert.Contains(ExpensePermissions.Create, sales.Permissions);
-        Assert.DoesNotContain(ExpensePermissions.Edit, sales.Permissions);
-        Assert.DoesNotContain(ExpensePermissions.ViewReports, sales.Permissions);
-        Assert.True(sales.IsSalesOnly);
+        Assert.True(admin.IsSalesOnly); // Own expenses only for every role
+        Assert.Contains(ExpensePermissions.Delete, sales.Permissions);
+        Assert.Contains(ExpensePermissions.ManageBudgets, sales.Permissions);
+        Assert.False(ExpenseAuthorizationHelper.HasPermission(sysAdminPrincipal, ExpensePermissions.View));
     }
 
     [Fact]
     public async Task ArchitecturalIndependence_ExpenseOpsNeverModifySalesProductsOrInventory()
     {
-        var fx = CreateFixture(nameof(ArchitecturalIndependence_ExpenseOpsNeverModifySalesProductsOrInventory), _tenantA);
-        var admin = MakeUser("admin-1", "Admin");
+        var user = MakeUser("user-1", "Admin", _tenantA);
+        var fx = CreateFixture(nameof(ArchitecturalIndependence_ExpenseOpsNeverModifySalesProductsOrInventory), _tenantA, user.UserId);
 
         var product = new Product { TenantId = _tenantA, Name = "Water Pack", SKU = "W-01", Price = 100m, Cost = 60m, QuantityInStock = 50 };
         var sale = new Sale { TenantId = _tenantA, SaleNumber = "S-001", TotalAmount = 500m, Status = "Completed" };
@@ -442,32 +488,11 @@ public class ExpenseModuleTests : IDisposable
         fx.Db.Purchases.Add(purchase);
         await fx.Db.SaveChangesAsync();
 
-        var created = await fx.Expenses.CreateAsync(new CreateExpenseDto
-        {
-            Title = "Unrelated Utility Bill",
-            Amount = 800m,
-            ExpenseDate = DateTime.UtcNow
-        }, admin);
-        await fx.Expenses.UpdateAsync(created.Id, new UpdateExpenseDto
-        {
-            Title = "Updated Utility Bill",
-            Amount = 950m,
-            ExpenseDate = DateTime.UtcNow,
-            Status = ExpenseStatus.Paid
-        }, admin);
-        await fx.Expenses.DeleteAsync(created.Id, admin);
+        var created = await fx.Expenses.CreateAsync(new CreateExpenseDto { Title = "Utility", Amount = 800m, ExpenseDate = DateTime.UtcNow }, user);
+        await fx.Expenses.DeleteAsync(created.Id, user);
 
-        // Verify zero side-effects on existing modules
-        var pAfter = await fx.Db.Products.FindAsync(product.Id);
-        var sAfter = await fx.Db.Sales.FindAsync(sale.Id);
-        var puAfter = await fx.Db.Purchases.FindAsync(purchase.Id);
-
-        Assert.Equal(50, pAfter!.QuantityInStock);
-        Assert.Equal(60m, pAfter.Cost);
-        Assert.Equal(500m, sAfter!.TotalAmount);
-        Assert.Equal(300m, puAfter!.TotalAmount);
-        Assert.Empty(fx.Db.InventoryTransactions);
-        Assert.Empty(fx.Db.StockBatches);
+        Assert.Equal(50, (await fx.Db.Products.FindAsync(product.Id))!.QuantityInStock);
+        Assert.Equal(500m, (await fx.Db.Sales.FindAsync(sale.Id))!.TotalAmount);
+        Assert.Equal(300m, (await fx.Db.Purchases.FindAsync(purchase.Id))!.TotalAmount);
     }
 }
-

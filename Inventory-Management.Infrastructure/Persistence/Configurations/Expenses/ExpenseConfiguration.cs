@@ -1,3 +1,4 @@
+using Inventory_Management.Domain.Entities;
 using Inventory_Management.Domain.Entities.Expenses;
 using Microsoft.EntityFrameworkCore;
 using Microsoft.EntityFrameworkCore.Metadata.Builders;
@@ -15,6 +16,7 @@ public class ExpenseConfiguration : IEntityTypeConfiguration<Expense>
 
         builder.HasKey(x => x.Id);
 
+        builder.Property(x => x.OwnerUserId).HasMaxLength(450);
         builder.Property(x => x.Title).IsRequired().HasMaxLength(200);
         builder.Property(x => x.Description).HasMaxLength(2000);
         builder.Property(x => x.Amount).HasColumnType("numeric(18,2)").IsRequired();
@@ -36,6 +38,12 @@ public class ExpenseConfiguration : IEntityTypeConfiguration<Expense>
             .ValueGeneratedOnAddOrUpdate()
             .IsConcurrencyToken();
 
+        builder.HasOne<AppUser>()
+            .WithMany()
+            .HasForeignKey(x => x.OwnerUserId)
+            .OnDelete(DeleteBehavior.Restrict)
+            .IsRequired(false);
+
         builder.HasOne(x => x.Category)
             .WithMany(c => c.Expenses)
             .HasForeignKey(x => x.CategoryId)
@@ -51,19 +59,22 @@ public class ExpenseConfiguration : IEntityTypeConfiguration<Expense>
             .HasForeignKey(x => x.RecurringExpenseId)
             .OnDelete(DeleteBehavior.SetNull);
 
+        builder.HasIndex(x => new { x.TenantId, x.OwnerUserId, x.ExpenseDate });
         builder.HasIndex(x => new { x.TenantId, x.ExpenseDate });
-        builder.HasIndex(x => new { x.TenantId, x.CategoryId });
-        builder.HasIndex(x => new { x.TenantId, x.PaymentMethodId });
-        builder.HasIndex(x => new { x.TenantId, x.Status });
+        builder.HasIndex(x => new { x.TenantId, x.OwnerUserId, x.CategoryId });
+        builder.HasIndex(x => new { x.TenantId, x.OwnerUserId, x.PaymentMethodId });
+        builder.HasIndex(x => new { x.TenantId, x.OwnerUserId, x.Status });
         builder.HasIndex(x => new { x.TenantId, x.CreatedByUserId });
 
-        builder.HasIndex(x => new { x.TenantId, x.IdempotencyKey })
+        builder.HasIndex(x => new { x.TenantId, x.OwnerUserId, x.IdempotencyKey })
             .IsUnique()
-            .HasFilter("\"TenantId\" IS NOT NULL AND \"IdempotencyKey\" IS NOT NULL");
+            .HasDatabaseName("IX_Expenses_TenantId_OwnerUserId_IdempotencyKey")
+            .HasFilter("\"TenantId\" IS NOT NULL AND \"OwnerUserId\" IS NOT NULL AND \"IdempotencyKey\" IS NOT NULL");
 
-        builder.HasIndex(x => new { x.TenantId, x.RecurringExpenseId, x.RecurringPeriodKey })
+        builder.HasIndex(x => new { x.TenantId, x.OwnerUserId, x.RecurringExpenseId, x.RecurringPeriodKey })
             .IsUnique()
-            .HasFilter("\"TenantId\" IS NOT NULL AND \"RecurringExpenseId\" IS NOT NULL AND \"RecurringPeriodKey\" IS NOT NULL");
+            .HasDatabaseName("IX_Expenses_Tenant_Owner_Recurring_Period")
+            .HasFilter("\"TenantId\" IS NOT NULL AND \"OwnerUserId\" IS NOT NULL AND \"RecurringExpenseId\" IS NOT NULL AND \"RecurringPeriodKey\" IS NOT NULL");
     }
 }
 

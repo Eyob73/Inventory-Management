@@ -14,12 +14,14 @@ public interface IExpenseAttachmentStorageService
 {
     Task<StoredExpenseFile> SaveAsync(
         Guid tenantId,
+        string ownerUserId,
         IFormFile file,
         int maxSizeMb,
         CancellationToken cancellationToken = default);
 
     Task<(Stream Content, string ContentType, string DownloadName)?> OpenReadAsync(
         Guid tenantId,
+        string ownerUserId,
         string storageProvider,
         string storagePath,
         string originalFileName,

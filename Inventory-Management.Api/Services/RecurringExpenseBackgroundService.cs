@@ -64,17 +64,12 @@ public class RecurringExpenseBackgroundService : BackgroundService
         using (var scope = _serviceProvider.CreateScope())
         {
             var db = scope.ServiceProvider.GetRequiredService<AppDbContext>();
-            var disabledTenants = await db.ExpenseSettings
-                .IgnoreQueryFilters()
-                .AsNoTracking()
-                .Where(s => s.TenantId != null && !s.AutoGenerateRecurringEnabled)
-                .Select(s => s.TenantId!.Value)
-                .ToListAsync(ct);
-
+            // Only pick up active templates that have a valid owner (never process orphaned/unowned records!)
             tenantIds = await db.RecurringExpenses
                 .IgnoreQueryFilters()
                 .AsNoTracking()
                 .Where(r => r.TenantId != null
+                            && r.OwnerUserId != null
                             && !r.IsDeleted
                             && r.AutoGenerate
                             && r.Status == Domain.Enums.RecurringExpenseStatus.Active
@@ -82,8 +77,6 @@ public class RecurringExpenseBackgroundService : BackgroundService
                 .Select(r => r.TenantId!.Value)
                 .Distinct()
                 .ToListAsync(ct);
-
-            tenantIds = tenantIds.Where(id => !disabledTenants.Contains(id)).ToList();
         }
 
         foreach (var tenantId in tenantIds)
@@ -91,18 +84,50 @@ public class RecurringExpenseBackgroundService : BackgroundService
             if (ct.IsCancellationRequested) break;
 
             using var scope = _serviceProvider.CreateScope();
+            var db = scope.ServiceProvider.GetRequiredService<AppDbContext>();
             var currentTenant = scope.ServiceProvider.GetRequiredService<ICurrentTenant>();
             currentTenant.SetTenant(tenantId);
 
+            // Check per-user opt-out settings before running
+            var disabledOwners = await db.ExpenseSettings
+                .IgnoreQueryFilters()
+                .AsNoTracking()
+                .Where(s => s.TenantId == tenantId && s.OwnerUserId != null && !s.AutoGenerateRecurringEnabled)
+                .Select(s => s.OwnerUserId!)
+                .ToListAsync(ct);
+
+            var ownerIds = await db.RecurringExpenses
+                .IgnoreQueryFilters()
+                .AsNoTracking()
+                .Where(r => r.TenantId == tenantId
+                            && r.OwnerUserId != null
+                            && !r.IsDeleted
+                            && r.AutoGenerate
+                            && r.Status == Domain.Enums.RecurringExpenseStatus.Active
+                            && r.NextDueDate <= DateTime.UtcNow.Date.AddDays(1))
+                .Select(r => r.OwnerUserId!)
+                .Distinct()
+                .ToListAsync(ct);
+
             var service = scope.ServiceProvider.GetRequiredService<IRecurringExpenseService>();
-            var res = await service.ProcessDueForTenantAsync(tenantId, DateTime.UtcNow, null, ct);
-            if (res.GeneratedExpensesCount > 0)
+            foreach (var ownerUserId in ownerIds.Where(id => !disabledOwners.Contains(id)))
             {
-                _logger.LogInformation(
-                    "Generated {Count} recurring expense(s) for tenant {TenantId} (skipped {Duplicates} duplicate(s)).",
-                    res.GeneratedExpensesCount, tenantId, res.SkippedDuplicatesCount);
+                var ownerCtx = new Application.Common.ExpenseAuthorizationHelper.ExpenseUserContext(
+                    ownerUserId,
+                    "Recurring Scheduler",
+                    "System",
+                    false,
+                    false,
+                    true,
+                    []);
+                var res = await service.ProcessDueForTenantAsync(tenantId, DateTime.UtcNow, ownerCtx, ct);
+                if (res.GeneratedExpensesCount > 0)
+                {
+                    _logger.LogInformation(
+                        "Generated {Count} recurring expense(s) for tenant {TenantId}, owner {OwnerUserId} (skipped {Duplicates} duplicate(s)).",
+                        res.GeneratedExpensesCount, tenantId, ownerUserId, res.SkippedDuplicatesCount);
+                }
             }
         }
     }
 }
-

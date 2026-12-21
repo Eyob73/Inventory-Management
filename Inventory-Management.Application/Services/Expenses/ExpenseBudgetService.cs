@@ -13,6 +13,9 @@ namespace Inventory_Management.Application.Services.Expenses;
 
 public class ExpenseBudgetService : IExpenseBudgetService
 {
+    private sealed record ExpenseLite(Guid? CategoryId, decimal Amount, DateTime ExpenseDate, ExpenseStatus Status);
+    private readonly SaveExpenseBudgetValidator _validator = new();
+
     private readonly IExpenseRepository<ExpenseBudget> _budgetRepo;
     private readonly IExpenseRepository<Expense> _expenseRepo;
     private readonly IExpenseRepository<ExpenseCategory> _categoryRepo;
@@ -20,8 +23,6 @@ public class ExpenseBudgetService : IExpenseBudgetService
     private readonly IExpenseAuditService _audit;
     private readonly IExpenseUnitOfWork _unitOfWork;
     private readonly ICurrentTenant _currentTenant;
-    private sealed record ExpenseLite(Guid? CategoryId, decimal Amount, DateTime ExpenseDate, ExpenseStatus Status);
-    private readonly SaveExpenseBudgetValidator _validator = new();
 
     public ExpenseBudgetService(
         IExpenseRepository<ExpenseBudget> budgetRepo,
@@ -42,6 +43,7 @@ public class ExpenseBudgetService : IExpenseBudgetService
     }
 
     public async Task<List<ExpenseBudgetDto>> GetAllAsync(
+        ExpenseAuthorizationHelper.ExpenseUserContext actor,
         Guid? categoryId = null,
         BudgetPeriodType? periodType = null,
         bool activeOnly = false,
@@ -49,9 +51,11 @@ public class ExpenseBudgetService : IExpenseBudgetService
         CancellationToken cancellationToken = default)
     {
         var tenantId = RequireTenantId();
+        var ownerUserId = ExpenseAuthorizationHelper.RequireOwnerUserId(actor);
+
         var query = _budgetRepo.Query().AsNoTracking()
             .Include(b => b.Category)
-            .Where(b => b.TenantId == tenantId);
+            .Where(b => b.TenantId == tenantId && b.OwnerUserId == ownerUserId);
 
         if (categoryId.HasValue)
             query = query.Where(b => b.CategoryId == categoryId.Value);
@@ -76,25 +80,29 @@ public class ExpenseBudgetService : IExpenseBudgetService
         var minStart = budgets.Min(b => b.StartDate);
         var maxEnd = budgets.Max(b => b.EndDate);
 
-        // Strictly actual recorded expense transactions — never unrecorded recurring templates!
+        // Strictly THIS user's actual recorded expenses — never another user's & never recurring templates!
         var expenses = await _expenseRepo.Query().AsNoTracking()
-            .Where(e => e.TenantId == tenantId && e.ExpenseDate >= minStart && e.ExpenseDate <= maxEnd)
+            .Where(e => e.TenantId == tenantId && e.OwnerUserId == ownerUserId && e.ExpenseDate >= minStart && e.ExpenseDate <= maxEnd)
             .Select(e => new ExpenseLite(e.CategoryId, e.Amount, e.ExpenseDate, e.Status))
             .ToListAsync(cancellationToken);
 
         return budgets.Select(b => CalculateBudgetDto(b, expenses)).ToList();
     }
 
-    public async Task<ExpenseBudgetDto?> GetByIdAsync(Guid id, CancellationToken cancellationToken = default)
+    public async Task<ExpenseBudgetDto?> GetByIdAsync(
+        Guid id,
+        ExpenseAuthorizationHelper.ExpenseUserContext actor,
+        CancellationToken cancellationToken = default)
     {
         var tenantId = RequireTenantId();
+        var ownerUserId = ExpenseAuthorizationHelper.RequireOwnerUserId(actor);
         var budget = await _budgetRepo.Query().AsNoTracking()
             .Include(b => b.Category)
-            .FirstOrDefaultAsync(b => b.TenantId == tenantId && b.Id == id, cancellationToken);
+            .FirstOrDefaultAsync(b => b.TenantId == tenantId && b.OwnerUserId == ownerUserId && b.Id == id, cancellationToken);
         if (budget == null) return null;
 
         var expenses = await _expenseRepo.Query().AsNoTracking()
-            .Where(e => e.TenantId == tenantId && e.ExpenseDate >= budget.StartDate && e.ExpenseDate <= budget.EndDate)
+            .Where(e => e.TenantId == tenantId && e.OwnerUserId == ownerUserId && e.ExpenseDate >= budget.StartDate && e.ExpenseDate <= budget.EndDate)
             .Select(e => new ExpenseLite(e.CategoryId, e.Amount, e.ExpenseDate, e.Status))
             .ToListAsync(cancellationToken);
 
@@ -111,25 +119,27 @@ public class ExpenseBudgetService : IExpenseBudgetService
             throw new ValidationException(validation.Errors);
 
         var tenantId = RequireTenantId();
+        var ownerUserId = ExpenseAuthorizationHelper.RequireOwnerUserId(actor);
         var cleanKey = string.IsNullOrWhiteSpace(dto.IdempotencyKey) ? null : dto.IdempotencyKey.Trim();
         if (cleanKey != null)
         {
             var existing = await _budgetRepo.Query().AsNoTracking()
-                .FirstOrDefaultAsync(b => b.TenantId == tenantId && b.IdempotencyKey == cleanKey, cancellationToken);
+                .FirstOrDefaultAsync(b => b.TenantId == tenantId && b.OwnerUserId == ownerUserId && b.IdempotencyKey == cleanKey, cancellationToken);
             if (existing != null)
-                return (await GetByIdAsync(existing.Id, cancellationToken))!;
+                return (await GetByIdAsync(existing.Id, actor, cancellationToken))!;
         }
 
         if (dto.CategoryId.HasValue)
         {
-            var catExists = await _categoryRepo.Query().AsNoTracking()
-                .AnyAsync(c => c.TenantId == tenantId && c.Id == dto.CategoryId.Value, cancellationToken);
-            if (!catExists)
-                throw new ArgumentException("Selected expense category was not found.");
+            var catAllowed = await _categoryRepo.Query().AsNoTracking()
+                .AnyAsync(c => c.TenantId == tenantId && c.Id == dto.CategoryId.Value &&
+                               (c.OwnerUserId == ownerUserId || (c.OwnerUserId == null && c.IsSystemDefault)), cancellationToken);
+            if (!catAllowed)
+                throw new ArgumentException("Selected expense category was not found or belongs to another user.");
         }
 
         var settings = await _settingsRepo.Query().AsNoTracking()
-            .FirstOrDefaultAsync(s => s.TenantId == tenantId, cancellationToken);
+            .FirstOrDefaultAsync(s => s.TenantId == tenantId && s.OwnerUserId == ownerUserId, cancellationToken);
 
         var warn = decimal.Round(dto.WarningThresholdPercent ?? settings?.DefaultWarningThresholdPercent ?? 75m, 2);
         var crit = decimal.Round(dto.CriticalThresholdPercent ?? settings?.DefaultCriticalThresholdPercent ?? 90m, 2);
@@ -139,6 +149,7 @@ public class ExpenseBudgetService : IExpenseBudgetService
         var entity = new ExpenseBudget
         {
             TenantId = tenantId,
+            OwnerUserId = ownerUserId,
             Name = dto.Name.Trim(),
             CategoryId = dto.CategoryId,
             PeriodType = dto.PeriodType,
@@ -150,7 +161,7 @@ public class ExpenseBudgetService : IExpenseBudgetService
             IsActive = dto.IsActive,
             Notes = dto.Notes?.Trim(),
             IdempotencyKey = cleanKey,
-            CreatedByUserId = actor.UserId,
+            CreatedByUserId = ownerUserId,
             CreatedByName = actor.DisplayName,
             CreatedAt = DateTime.UtcNow
         };
@@ -158,12 +169,12 @@ public class ExpenseBudgetService : IExpenseBudgetService
         await _budgetRepo.AddAsync(entity, cancellationToken);
         await _unitOfWork.SaveChangesAsync(cancellationToken);
 
-        await _audit.LogAsync(tenantId, "ExpenseBudget", entity.Id, ExpenseAuditActions.Created,
+        await _audit.LogAsync(tenantId, ownerUserId, "ExpenseBudget", entity.Id, ExpenseAuditActions.Created,
             $"Created budget '{entity.Name}' for {entity.Amount:N2}", actor,
             new { entity.Name, entity.Amount, entity.CategoryId, entity.PeriodType, entity.StartDate, entity.EndDate },
             cancellationToken);
 
-        return (await GetByIdAsync(entity.Id, cancellationToken))!;
+        return (await GetByIdAsync(entity.Id, actor, cancellationToken))!;
     }
 
     public async Task<ExpenseBudgetDto?> UpdateAsync(
@@ -177,16 +188,18 @@ public class ExpenseBudgetService : IExpenseBudgetService
             throw new ValidationException(validation.Errors);
 
         var tenantId = RequireTenantId();
+        var ownerUserId = ExpenseAuthorizationHelper.RequireOwnerUserId(actor);
         var entity = await _budgetRepo.Query()
-            .FirstOrDefaultAsync(b => b.TenantId == tenantId && b.Id == id, cancellationToken);
+            .FirstOrDefaultAsync(b => b.TenantId == tenantId && b.OwnerUserId == ownerUserId && b.Id == id, cancellationToken);
         if (entity == null) return null;
 
         if (dto.CategoryId.HasValue)
         {
-            var catExists = await _categoryRepo.Query().AsNoTracking()
-                .AnyAsync(c => c.TenantId == tenantId && c.Id == dto.CategoryId.Value, cancellationToken);
-            if (!catExists)
-                throw new ArgumentException("Selected expense category was not found.");
+            var catAllowed = await _categoryRepo.Query().AsNoTracking()
+                .AnyAsync(c => c.TenantId == tenantId && c.Id == dto.CategoryId.Value &&
+                               (c.OwnerUserId == ownerUserId || (c.OwnerUserId == null && c.IsSystemDefault)), cancellationToken);
+            if (!catAllowed)
+                throw new ArgumentException("Selected expense category was not found or belongs to another user.");
         }
 
         var warn = decimal.Round(dto.WarningThresholdPercent ?? entity.WarningThresholdPercent, 2);
@@ -208,12 +221,12 @@ public class ExpenseBudgetService : IExpenseBudgetService
 
         await _unitOfWork.SaveChangesAsync(cancellationToken);
 
-        await _audit.LogAsync(tenantId, "ExpenseBudget", entity.Id, ExpenseAuditActions.Updated,
+        await _audit.LogAsync(tenantId, ownerUserId, "ExpenseBudget", entity.Id, ExpenseAuditActions.Updated,
             $"Updated budget '{entity.Name}' ({entity.Amount:N2})", actor,
             new { entity.Amount, entity.StartDate, entity.EndDate, entity.WarningThresholdPercent, entity.CriticalThresholdPercent, entity.IsActive },
             cancellationToken);
 
-        return await GetByIdAsync(entity.Id, cancellationToken);
+        return await GetByIdAsync(entity.Id, actor, cancellationToken);
     }
 
     public async Task<bool> DeleteAsync(
@@ -222,26 +235,29 @@ public class ExpenseBudgetService : IExpenseBudgetService
         CancellationToken cancellationToken = default)
     {
         var tenantId = RequireTenantId();
+        var ownerUserId = ExpenseAuthorizationHelper.RequireOwnerUserId(actor);
         var entity = await _budgetRepo.Query()
-            .FirstOrDefaultAsync(b => b.TenantId == tenantId && b.Id == id, cancellationToken);
+            .FirstOrDefaultAsync(b => b.TenantId == tenantId && b.OwnerUserId == ownerUserId && b.Id == id, cancellationToken);
         if (entity == null) return false;
 
         await _budgetRepo.SoftDeleteAsync(entity.Id, cancellationToken);
         await _unitOfWork.SaveChangesAsync(cancellationToken);
 
-        await _audit.LogAsync(tenantId, "ExpenseBudget", entity.Id, ExpenseAuditActions.Deleted,
+        await _audit.LogAsync(tenantId, ownerUserId, "ExpenseBudget", entity.Id, ExpenseAuditActions.Deleted,
             $"Deleted budget '{entity.Name}'", actor, new { entity.Name, entity.Amount }, cancellationToken);
 
         return true;
     }
 
-    public async Task<ExpenseBudgetSummaryDto> GetSummaryAsync(DateTime? referenceDate = null, CancellationToken cancellationToken = default)
+    public async Task<ExpenseBudgetSummaryDto> GetSummaryAsync(
+        ExpenseAuthorizationHelper.ExpenseUserContext actor,
+        DateTime? referenceDate = null,
+        CancellationToken cancellationToken = default)
     {
-        var all = await GetAllAsync(activeOnly: false, cancellationToken: cancellationToken);
+        var all = await GetAllAsync(actor, activeOnly: false, cancellationToken: cancellationToken);
         var refDay = ExpenseDateRangeHelper.StartOfDay(referenceDate ?? DateTime.UtcNow);
         var active = all.Where(b => b.IsActive && b.StartDate <= refDay.AddDays(1).AddTicks(-1) && b.EndDate >= refDay).ToList();
 
-        // Avoid double-counting overall + category budgets in summary totals: use overall budgets if present, else sum active category budgets.
         var overall = active.Where(b => b.CategoryId == null).ToList();
         var basis = overall.Count > 0 ? overall : active;
         var totalBudget = basis.Sum(b => b.Amount);

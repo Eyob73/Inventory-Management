@@ -34,7 +34,8 @@ public class ExpenseCategoriesController : ControllerBase
     {
         try
         {
-            return Ok(await _categoryService.GetAllAsync(includeInactive, cancellationToken));
+            var actor = ExpenseAuthorizationHelper.BuildUserContext(User);
+            return Ok(await _categoryService.GetAllAsync(actor, includeInactive, cancellationToken));
         }
         catch (UnauthorizedAccessException ex) { return StatusCode(StatusCodes.Status403Forbidden, new { detail = ex.Message }); }
     }
@@ -45,7 +46,8 @@ public class ExpenseCategoriesController : ControllerBase
     {
         try
         {
-            var item = await _categoryService.GetByIdAsync(id, cancellationToken);
+            var actor = ExpenseAuthorizationHelper.BuildUserContext(User);
+            var item = await _categoryService.GetByIdAsync(id, actor, cancellationToken);
             return item == null ? NotFound(new { detail = "Expense category not found." }) : Ok(item);
         }
         catch (UnauthorizedAccessException ex) { return StatusCode(StatusCodes.Status403Forbidden, new { detail = ex.Message }); }

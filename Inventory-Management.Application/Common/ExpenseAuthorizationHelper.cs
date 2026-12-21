@@ -14,47 +14,32 @@ public static class ExpenseAuthorizationHelper
         bool IsSalesOnly,
         HashSet<string> Permissions);
 
+    /// <summary>
+    /// Every authenticated tenant user has an independent, self-owned Expense Tracker.
+    /// Strict (TenantId, OwnerUserId) isolation is enforced in the backend for every operation,
+    /// so Admin, Manager, Sales, and User roles can manage only their own expense records.
+    /// </summary>
     public static bool HasPermission(ClaimsPrincipal user, string permission)
     {
         if (user.Identity?.IsAuthenticated != true) return false;
 
-        if (user.Claims.Any(c =>
-                c.Type == ExpensePermissions.ClaimType &&
-                string.Equals(c.Value, permission, StringComparison.OrdinalIgnoreCase)))
-        {
-            return true;
-        }
+        var userId = user.FindFirstValue(ClaimTypes.NameIdentifier);
+        if (string.IsNullOrWhiteSpace(userId)) return false;
 
-        if (user.IsInRole("Admin") || user.IsInRole("Administrator"))
-            return true;
+        // Tenantless SystemAdmin accounts do not have a tenant-scoped Expense Tracker.
+        var tenantClaim = user.FindFirstValue("TenantId");
+        if (string.IsNullOrWhiteSpace(tenantClaim) && user.IsInRole("SystemAdmin"))
+            return false;
 
-        if (user.IsInRole("Manager"))
-        {
-            return permission is
-                ExpensePermissions.View or
-                ExpensePermissions.Create or
-                ExpensePermissions.Edit or
-                ExpensePermissions.ManageCategories or
-                ExpensePermissions.ManagePaymentMethods or
-                ExpensePermissions.ManageRecurring or
-                ExpensePermissions.ManageBudgets or
-                ExpensePermissions.ViewReports or
-                ExpensePermissions.ExportReports;
-        }
-
-        if (user.IsInRole("Sales"))
-        {
-            return permission is
-                ExpensePermissions.View or
-                ExpensePermissions.Create;
-        }
-
-        return false;
+        return ExpensePermissions.All.Contains(permission, StringComparer.OrdinalIgnoreCase);
     }
 
     public static ExpenseUserContext BuildUserContext(ClaimsPrincipal user)
     {
-        var userId = user.FindFirstValue(ClaimTypes.NameIdentifier) ?? string.Empty;
+        var userId = user.FindFirstValue(ClaimTypes.NameIdentifier)?.Trim() ?? string.Empty;
+        if (string.IsNullOrWhiteSpace(userId))
+            throw new UnauthorizedAccessException("Authenticated user identifier is required.");
+
         var first = user.FindFirstValue("FirstName") ?? string.Empty;
         var last = user.FindFirstValue("LastName") ?? string.Empty;
         var fullName = $"{first} {last}".Trim();
@@ -81,8 +66,14 @@ public static class ExpenseAuthorizationHelper
             primaryRole,
             isAdmin,
             isAdmin || isManager,
-            !isAdmin && !isManager && isSales,
+            true, // Always own expenses only for every role
             effective);
     }
-}
 
+    public static string RequireOwnerUserId(ExpenseUserContext? actor)
+    {
+        if (actor == null || string.IsNullOrWhiteSpace(actor.UserId))
+            throw new UnauthorizedAccessException("A valid authenticated user context is required.");
+        return actor.UserId.Trim();
+    }
+}
