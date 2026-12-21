@@ -32,9 +32,9 @@ public class ProductConfiguration : IEntityTypeConfiguration<Product>
         builder.Property(p => p.Barcode)
             .HasMaxLength(50);
 
-        builder.HasIndex(p => new { p.TenantId, p.Barcode })
-            .IsUnique()
-            .HasFilter("\"IsDeleted\" = false AND \"Barcode\" IS NOT NULL");
+        // Case-insensitive active unique index on (TenantId, Barcode) is managed via
+        // PostgreSQL expression index in migration FixDuplicateConstraintsAndIsolation.
+        // Note: (TenantId, SKU) retains its existing index to preserve legacy case-distinct SKUs.
 
         builder.HasIndex(p => p.CategoryId);
         builder.HasIndex(p => p.SupplierId);

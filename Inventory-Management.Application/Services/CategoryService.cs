@@ -91,7 +91,14 @@ public class CategoryService : ICategoryService
         };
 
         await _categoryRepository.AddAsync(category);
-        await _unitOfWork.SaveChangesAsync();
+        try
+        {
+            await _unitOfWork.SaveChangesAsync();
+        }
+        catch (DbUpdateException)
+        {
+            throw new InvalidOperationException($"A category with the name '{category.Name}' already exists.");
+        }
 
         return MapToDto(category, 0);
     }
@@ -117,7 +124,14 @@ public class CategoryService : ICategoryService
         category.IsActive = dto.IsActive;
 
         await _categoryRepository.UpdateAsync(category);
-        await _unitOfWork.SaveChangesAsync();
+        try
+        {
+            await _unitOfWork.SaveChangesAsync();
+        }
+        catch (DbUpdateException)
+        {
+            throw new InvalidOperationException($"Another category with the name '{category.Name}' already exists.");
+        }
 
         var products = await _productRepository.GetAllAsync();
         int count = products.Count(p => p.CategoryId == dto.Id && !p.IsDeleted);

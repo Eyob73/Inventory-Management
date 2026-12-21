@@ -18,8 +18,9 @@ public class CustomerConfiguration : IEntityTypeConfiguration<Customer>
             .IsRequired(false)
             .HasMaxLength(200);
 
-        builder.HasIndex(c => c.Email)
-            .IsUnique();
+        // Tenant-scoped case-insensitive active unique indexes on Email and PhoneNumber
+        // are managed via PostgreSQL expression indexes in migration FixDuplicateConstraintsAndIsolation.
+        builder.HasIndex(c => c.TenantId);
 
         builder.Property(c => c.PhoneNumber)
             .HasMaxLength(20);

@@ -167,16 +167,18 @@ public class InventoryService : IInventoryService
         if (normalizedKey != null && normalizedKey.Length > 128)
             normalizedKey = normalizedKey[..128];
 
-        await _unitOfWork.ExecuteInTransactionAsync(async () =>
+        try
         {
-            if (normalizedKey != null)
+            await _unitOfWork.ExecuteInTransactionAsync(async () =>
             {
-                var exists = await _transactionRepository.Query()
-                    .AsNoTracking()
-                    .AnyAsync(t => t.IdempotencyKey == normalizedKey);
-                if (exists)
-                    return;
-            }
+                if (normalizedKey != null)
+                {
+                    var exists = await _transactionRepository.Query()
+                        .AsNoTracking()
+                        .AnyAsync(t => t.IdempotencyKey == normalizedKey);
+                    if (exists)
+                        return;
+                }
 
             var product = await _productRepository.GetByIdAsync(productId)
                 ?? throw new KeyNotFoundException($"Product with ID {productId} was not found.");
@@ -303,8 +305,17 @@ public class InventoryService : IInventoryService
                 }
             }
 
-            await _unitOfWork.SaveChangesAsync();
-        });
+                await _unitOfWork.SaveChangesAsync();
+            });
+        }
+        catch (DbUpdateException) when (normalizedKey != null)
+        {
+            var exists = await _transactionRepository.Query()
+                .AsNoTracking()
+                .AnyAsync(t => t.IdempotencyKey == normalizedKey);
+            if (!exists)
+                throw;
+        }
     }
 
     public async Task<PagedResponse<InventoryTransactionDto>> GetTransactionsAsync(InventoryTransactionFilterDto filter)

@@ -225,23 +225,38 @@ public class ExpenseService : IExpenseService
             CreatedAt = now
         };
 
-        await _unitOfWork.ExecuteInTransactionAsync(async ct =>
+        try
         {
-            await _expenseRepo.AddAsync(entity, ct);
-            await _unitOfWork.SaveChangesAsync(ct);
+            await _unitOfWork.ExecuteInTransactionAsync(async ct =>
+            {
+                await _expenseRepo.AddAsync(entity, ct);
+                await _unitOfWork.SaveChangesAsync(ct);
 
-            await _audit.LogAsync(tenantId, ownerUserId, "Expense", entity.Id, ExpenseAuditActions.Created,
-                $"Recorded expense '{entity.Title}' for {entity.Amount:N2}", actor,
-                new
-                {
-                    entity.Title,
-                    entity.Amount,
-                    entity.ExpenseDate,
-                    entity.CategoryId,
-                    entity.PaymentMethodId,
-                    entity.Status
-                }, ct);
-        }, cancellationToken);
+                await _audit.LogAsync(tenantId, ownerUserId, "Expense", entity.Id, ExpenseAuditActions.Created,
+                    $"Recorded expense '{entity.Title}' for {entity.Amount:N2}", actor,
+                    new
+                    {
+                        entity.Title,
+                        entity.Amount,
+                        entity.ExpenseDate,
+                        entity.CategoryId,
+                        entity.PaymentMethodId,
+                        entity.Status
+                    }, ct);
+            }, cancellationToken);
+        }
+        catch (DbUpdateException) when (cleanKey != null)
+        {
+            var existing = await _expenseRepo.Query().AsNoTracking()
+                .Include(e => e.Category)
+                .Include(e => e.PaymentMethod)
+                .Include(e => e.RecurringExpense)
+                .Include(e => e.Attachments)
+                .FirstOrDefaultAsync(e => e.TenantId == tenantId && e.OwnerUserId == ownerUserId && e.IdempotencyKey == cleanKey, cancellationToken);
+            if (existing != null)
+                return MapExpense(existing);
+            throw;
+        }
 
         return (await GetByIdAsync(entity.Id, actor, cancellationToken))!;
     }

@@ -40,7 +40,14 @@ public class UpdateBottleTypeCommandHandler : IRequestHandler<UpdateBottleTypeCo
         var entity = await _repository.Query().FirstOrDefaultAsync(x => x.Id == request.Id, cancellationToken);
         if (entity == null) return false;
 
-        entity.Name = request.Name.Trim();
+        var trimmedName = request.Name.Trim();
+        var duplicate = await _repository.Query()
+            .AsNoTracking()
+            .AnyAsync(x => x.Id != request.Id && x.Name.ToLower() == trimmedName.ToLower(), cancellationToken);
+        if (duplicate)
+            throw new InvalidOperationException($"Another bottle type named '{trimmedName}' already exists.");
+
+        entity.Name = trimmedName;
         entity.Description = request.Description;
         entity.DepositAmount = Math.Round(request.DepositAmount, 2);
         entity.Capacity = request.Capacity;
@@ -64,7 +71,14 @@ public class UpdateBottleTypeCommandHandler : IRequestHandler<UpdateBottleTypeCo
             await _inventoryRepo.AddAsync(newInventory);
         }
 
-        await _unitOfWork.SaveChangesAsync(cancellationToken);
+        try
+        {
+            await _unitOfWork.SaveChangesAsync(cancellationToken);
+        }
+        catch (DbUpdateException)
+        {
+            throw new InvalidOperationException($"Another bottle type named '{trimmedName}' already exists.");
+        }
         return true;
     }
 }

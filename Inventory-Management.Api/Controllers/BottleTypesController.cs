@@ -37,17 +37,39 @@ public class BottleTypesController : ControllerBase
     [HttpPost]
     public async Task<ActionResult<Guid>> Create([FromBody] CreateBottleTypeCommand command)
     {
-        var id = await _mediator.Send(command);
-        return Ok(id);
+        try
+        {
+            var id = await _mediator.Send(command);
+            return Ok(id);
+        }
+        catch (ArgumentException ex)
+        {
+            return BadRequest(new { detail = ex.Message });
+        }
+        catch (InvalidOperationException ex)
+        {
+            return Conflict(new { detail = ex.Message });
+        }
     }
 
     [HttpPut("{id}")]
     public async Task<ActionResult> Update(Guid id, [FromBody] UpdateBottleTypeCommand command)
     {
         if (id != command.Id) return BadRequest();
-        var result = await _mediator.Send(command);
-        if (!result) return NotFound();
-        return NoContent();
+        try
+        {
+            var result = await _mediator.Send(command);
+            if (!result) return NotFound();
+            return NoContent();
+        }
+        catch (ArgumentException ex)
+        {
+            return BadRequest(new { detail = ex.Message });
+        }
+        catch (InvalidOperationException ex)
+        {
+            return Conflict(new { detail = ex.Message });
+        }
     }
 
     [HttpDelete("{id}")]

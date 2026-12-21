@@ -1,6 +1,7 @@
 using Inventory_Management.Domain.Entities;
 using Inventory_Management.Application.Interfaces.Repositories;
 using MediatR;
+using Microsoft.EntityFrameworkCore;
 
 namespace Inventory_Management.Application.Features.BottleTypes.Commands;
 
@@ -42,9 +43,16 @@ public class CreateBottleTypeCommandHandler : IRequestHandler<CreateBottleTypeCo
         if (request.Quantity < 0)
             throw new ArgumentException("Opening empty bottle quantity cannot be negative.");
 
+        var trimmedName = request.Name.Trim();
+        var duplicate = await _repository.Query()
+            .AsNoTracking()
+            .AnyAsync(b => b.Name.ToLower() == trimmedName.ToLower(), cancellationToken);
+        if (duplicate)
+            throw new InvalidOperationException($"A bottle type named '{trimmedName}' already exists.");
+
         var entity = new BottleType
         {
-            Name = request.Name.Trim(),
+            Name = trimmedName,
             Description = request.Description,
             DepositAmount = Math.Round(request.DepositAmount, 2),
             Capacity = request.Capacity,
@@ -63,31 +71,38 @@ public class CreateBottleTypeCommandHandler : IRequestHandler<CreateBottleTypeCo
             LastUpdatedAt = DateTime.UtcNow
         };
 
-        await _unitOfWork.ExecuteInTransactionAsync(async () =>
+        try
         {
-            await _repository.AddAsync(entity);
-            await _inventoryRepo.AddAsync(inventory);
-
-            if (request.Quantity > 0 && _txRepo != null)
+            await _unitOfWork.ExecuteInTransactionAsync(async () =>
             {
-                await _txRepo.AddAsync(new BottleTransaction
-                {
-                    BottleTypeId = entity.Id,
-                    TransactionType = BottleTransactionType.Adjustment,
-                    Quantity = request.Quantity,
-                    PreviousFullBottles = 0,
-                    NewFullBottles = 0,
-                    PreviousEmptyBottles = 0,
-                    NewEmptyBottles = request.Quantity,
-                    ReferenceType = "OpeningBalance",
-                    Notes = $"Opening empty bottle balance (0 -> {request.Quantity})",
-                    CreatedBy = "System",
-                    CreatedAt = DateTime.UtcNow
-                });
-            }
+                await _repository.AddAsync(entity);
+                await _inventoryRepo.AddAsync(inventory);
 
-            await _unitOfWork.SaveChangesAsync(cancellationToken);
-        }, cancellationToken);
+                if (request.Quantity > 0 && _txRepo != null)
+                {
+                    await _txRepo.AddAsync(new BottleTransaction
+                    {
+                        BottleTypeId = entity.Id,
+                        TransactionType = BottleTransactionType.Adjustment,
+                        Quantity = request.Quantity,
+                        PreviousFullBottles = 0,
+                        NewFullBottles = 0,
+                        PreviousEmptyBottles = 0,
+                        NewEmptyBottles = request.Quantity,
+                        ReferenceType = "OpeningBalance",
+                        Notes = $"Opening empty bottle balance (0 -> {request.Quantity})",
+                        CreatedBy = "System",
+                        CreatedAt = DateTime.UtcNow
+                    });
+                }
+
+                await _unitOfWork.SaveChangesAsync(cancellationToken);
+            }, cancellationToken);
+        }
+        catch (DbUpdateException)
+        {
+            throw new InvalidOperationException($"A bottle type named '{trimmedName}' already exists.");
+        }
 
         return entity.Id;
     }
