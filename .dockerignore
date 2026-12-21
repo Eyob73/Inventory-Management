@@ -13,4 +13,5 @@
 build_err.txt
 ef_output.txt
 Inventory-Management.Tests/
+**/App_Data
 
