@@ -2,6 +2,7 @@ using System.Reflection;
 using Inventory_Management.Application.Interfaces.Services;
 using Inventory_Management.Domain.Common;
 using Inventory_Management.Domain.Entities;
+using Inventory_Management.Domain.Entities.Expenses;
 using Microsoft.EntityFrameworkCore;
 using Microsoft.AspNetCore.Identity;
 using Microsoft.AspNetCore.Identity.EntityFrameworkCore;
@@ -52,6 +53,16 @@ public class AppDbContext : IdentityDbContext<AppUser>
 
     public DbSet<PaymentDestination> PaymentDestinations { get; set; }
     public DbSet<PaymentVerification> PaymentVerifications { get; set; }
+
+    // Independent Expense Tracking Module
+    public DbSet<ExpenseCategory> ExpenseCategories { get; set; }
+    public DbSet<ExpensePaymentMethod> ExpensePaymentMethods { get; set; }
+    public DbSet<Expense> Expenses { get; set; }
+    public DbSet<ExpenseAttachment> ExpenseAttachments { get; set; }
+    public DbSet<RecurringExpense> RecurringExpenses { get; set; }
+    public DbSet<ExpenseBudget> ExpenseBudgets { get; set; }
+    public DbSet<ExpenseAuditLog> ExpenseAuditLogs { get; set; }
+    public DbSet<ExpenseSettings> ExpenseSettings { get; set; }
 
     protected override void OnConfiguring(DbContextOptionsBuilder optionsBuilder)
     {

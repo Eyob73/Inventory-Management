@@ -1,0 +1,201 @@
+using Inventory_Management.Application.Interfaces.Services.Expenses;
+using Microsoft.AspNetCore.Http;
+using Microsoft.Extensions.Configuration;
+using Microsoft.Extensions.Hosting;
+
+namespace Inventory_Management.Infrastructure.Services.Expenses;
+
+public class ExpenseAttachmentStorageService : IExpenseAttachmentStorageService
+{
+    private static readonly HashSet<string> AllowedExtensions = new(StringComparer.OrdinalIgnoreCase)
+    {
+        ".jpg", ".jpeg", ".png", ".webp", ".pdf"
+    };
+
+    private static readonly Dictionary<string, string> ExtensionToMime = new(StringComparer.OrdinalIgnoreCase)
+    {
+        [".jpg"] = "image/jpeg",
+        [".jpeg"] = "image/jpeg",
+        [".png"] = "image/png",
+        [".webp"] = "image/webp",
+        [".pdf"] = "application/pdf"
+    };
+
+    private readonly IConfiguration _config;
+    private readonly string _localRoot;
+    private readonly string _supabaseBucket;
+    private Supabase.Client? _supabaseClient;
+
+    public ExpenseAttachmentStorageService(IConfiguration config, IHostEnvironment environment)
+    {
+        _config = config;
+        _localRoot = Path.GetFullPath(Path.Combine(environment.ContentRootPath, "App_Data", "expense-receipts"));
+        _supabaseBucket = config["Supabase:ExpenseBucket"] ?? config["Supabase:Bucket"] ?? "products";
+    }
+
+    private bool HasSupabaseConfig()
+    {
+        var url = _config["Supabase:Url"] ?? Environment.GetEnvironmentVariable("SUPABASE_URL");
+        var key = _config["Supabase:Key"] ?? Environment.GetEnvironmentVariable("SUPABASE_KEY");
+        return !string.IsNullOrWhiteSpace(url) && !string.IsNullOrWhiteSpace(key);
+    }
+
+    private Supabase.Client GetSupabaseClient()
+    {
+        if (_supabaseClient != null) return _supabaseClient;
+        var url = _config["Supabase:Url"] ?? Environment.GetEnvironmentVariable("SUPABASE_URL");
+        var key = _config["Supabase:Key"] ?? Environment.GetEnvironmentVariable("SUPABASE_KEY");
+        if (string.IsNullOrWhiteSpace(url) || string.IsNullOrWhiteSpace(key))
+            throw new InvalidOperationException("Supabase credentials are not configured.");
+        _supabaseClient = new Supabase.Client(url, key, new Supabase.SupabaseOptions { AutoConnectRealtime = false });
+        return _supabaseClient;
+    }
+
+    public async Task<StoredExpenseFile> SaveAsync(
+        Guid tenantId,
+        IFormFile file,
+        int maxSizeMb,
+        CancellationToken cancellationToken = default)
+    {
+        if (file == null || file.Length == 0)
+            throw new ArgumentException("Attachment file is empty or missing.");
+
+        var maxBytes = Math.Clamp(maxSizeMb, 1, 50) * 1024L * 1024L;
+        if (file.Length > maxBytes)
+            throw new ArgumentException($"Attachment exceeds the maximum allowed size of {maxSizeMb} MB.");
+
+        var safeOriginalName = Path.GetFileName(file.FileName ?? "receipt").Trim();
+        if (string.IsNullOrWhiteSpace(safeOriginalName)) safeOriginalName = "receipt";
+        var ext = Path.GetExtension(safeOriginalName).ToLowerInvariant();
+        if (!AllowedExtensions.Contains(ext))
+            throw new ArgumentException("Invalid file format. Allowed formats are: JPG, JPEG, PNG, WEBP, PDF.");
+
+        var canonicalContentType = ExtensionToMime[ext];
+        var generatedFileName = $"{Guid.NewGuid():N}{ext}";
+
+        await using var source = file.OpenReadStream();
+        using var ms = new MemoryStream();
+        await source.CopyToAsync(ms, cancellationToken);
+        var bytes = ms.ToArray();
+
+        if (!MatchesFileSignature(ext, bytes))
+            throw new ArgumentException("Attachment content does not match its file extension.");
+
+        if (HasSupabaseConfig() && !string.Equals(_config["Expenses:StorageProvider"], "local", StringComparison.OrdinalIgnoreCase))
+        {
+            var objectKey = $"expenses/{tenantId:N}/{generatedFileName}";
+            var client = GetSupabaseClient();
+            await client.Storage.From(_supabaseBucket).Upload(bytes, objectKey, new Supabase.Storage.FileOptions
+            {
+                ContentType = canonicalContentType
+            });
+
+            return new StoredExpenseFile(
+                generatedFileName,
+                safeOriginalName,
+                canonicalContentType,
+                bytes.LongLength,
+                "supabase",
+                objectKey);
+        }
+
+        // Secure local private storage outside wwwroot, scoped by tenantId
+        var tenantFolder = Path.GetFullPath(Path.Combine(_localRoot, tenantId.ToString("N")));
+        if (!tenantFolder.StartsWith(_localRoot, StringComparison.OrdinalIgnoreCase))
+            throw new UnauthorizedAccessException("Invalid tenant storage path.");
+
+        Directory.CreateDirectory(tenantFolder);
+        var fullPath = Path.GetFullPath(Path.Combine(tenantFolder, generatedFileName));
+        if (!fullPath.StartsWith(tenantFolder, StringComparison.OrdinalIgnoreCase))
+            throw new UnauthorizedAccessException("Invalid attachment storage path.");
+
+        await File.WriteAllBytesAsync(fullPath, bytes, cancellationToken);
+        var relativePath = $"{tenantId:N}/{generatedFileName}";
+
+        return new StoredExpenseFile(
+            generatedFileName,
+            safeOriginalName,
+            canonicalContentType,
+            bytes.LongLength,
+            "local",
+            relativePath);
+    }
+
+    public async Task<(Stream Content, string ContentType, string DownloadName)?> OpenReadAsync(
+        Guid tenantId,
+        string storageProvider,
+        string storagePath,
+        string originalFileName,
+        string contentType,
+        CancellationToken cancellationToken = default)
+    {
+        var safeDownloadName = Path.GetFileName(originalFileName);
+        if (string.IsNullOrWhiteSpace(safeDownloadName)) safeDownloadName = "receipt";
+
+        if (string.Equals(storageProvider, "supabase", StringComparison.OrdinalIgnoreCase))
+        {
+            if (!storagePath.StartsWith($"expenses/{tenantId:N}/", StringComparison.OrdinalIgnoreCase))
+                throw new UnauthorizedAccessException("Attachment does not belong to the active tenant.");
+
+            var client = GetSupabaseClient();
+            var bytes = await client.Storage.From(_supabaseBucket).Download(storagePath, (Supabase.Storage.TransformOptions?)null, null, cancellationToken);
+            if (bytes == null || bytes.Length == 0) return null;
+            return (new MemoryStream(bytes), contentType, safeDownloadName);
+        }
+
+        var expectedPrefix = $"{tenantId:N}/";
+        if (!storagePath.Replace('\\', '/').StartsWith(expectedPrefix, StringComparison.OrdinalIgnoreCase))
+            throw new UnauthorizedAccessException("Attachment does not belong to the active tenant.");
+
+        var fullPath = Path.GetFullPath(Path.Combine(_localRoot, storagePath.Replace('/', Path.DirectorySeparatorChar)));
+        var tenantFolder = Path.GetFullPath(Path.Combine(_localRoot, tenantId.ToString("N")));
+        if (!fullPath.StartsWith(tenantFolder, StringComparison.OrdinalIgnoreCase))
+            throw new UnauthorizedAccessException("Invalid attachment path.");
+
+        if (!File.Exists(fullPath)) return null;
+        var stream = new FileStream(fullPath, FileMode.Open, FileAccess.Read, FileShare.Read);
+        return (stream, contentType, safeDownloadName);
+    }
+
+    public async Task DeleteAsync(
+        string storageProvider,
+        string storagePath,
+        CancellationToken cancellationToken = default)
+    {
+        try
+        {
+            if (string.Equals(storageProvider, "supabase", StringComparison.OrdinalIgnoreCase))
+            {
+                if (!HasSupabaseConfig()) return;
+                var client = GetSupabaseClient();
+                await client.Storage.From(_supabaseBucket).Remove([storagePath]);
+                return;
+            }
+
+            var fullPath = Path.GetFullPath(Path.Combine(_localRoot, storagePath.Replace('/', Path.DirectorySeparatorChar)));
+            if (fullPath.StartsWith(_localRoot, StringComparison.OrdinalIgnoreCase) && File.Exists(fullPath))
+            {
+                File.Delete(fullPath);
+            }
+        }
+        catch
+        {
+            // Keep metadata deletion resilient if underlying blob was already removed.
+        }
+    }
+
+    private static bool MatchesFileSignature(string ext, byte[] bytes)
+    {
+        if (bytes.Length < 4) return false;
+        return ext switch
+        {
+            ".pdf" => bytes[0] == 0x25 && bytes[1] == 0x50 && bytes[2] == 0x44 && bytes[3] == 0x46, // %PDF
+            ".png" => bytes.Length >= 8 && bytes[0] == 0x89 && bytes[1] == 0x50 && bytes[2] == 0x4E && bytes[3] == 0x47,
+            ".jpg" or ".jpeg" => bytes[0] == 0xFF && bytes[1] == 0xD8 && bytes[2] == 0xFF,
+            ".webp" => bytes.Length >= 12
+                && bytes[0] == 0x52 && bytes[1] == 0x49 && bytes[2] == 0x46 && bytes[3] == 0x46 // RIFF
+                && bytes[8] == 0x57 && bytes[9] == 0x45 && bytes[10] == 0x42 && bytes[11] == 0x50, // WEBP
+            _ => false
+        };
+    }
+}

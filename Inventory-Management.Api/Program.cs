@@ -31,7 +31,10 @@ builder.Services.AddControllers()
     {
         options.JsonSerializerOptions.Converters.Add(new System.Text.Json.Serialization.JsonStringEnumConverter());
     });
-builder.Services.AddAuthorization();
+builder.Services.AddAuthorization(options =>
+{
+    Inventory_Management.Api.Authorization.ExpenseAuthorizationPolicies.Register(options);
+});
 builder.Services.AddProblemDetails(options =>
 {
     options.CustomizeProblemDetails = context =>
@@ -126,6 +129,33 @@ builder.Services.AddSignalR(options =>
 // Background Queuing
 builder.Services.AddSingleton<IBackgroundTaskQueue, Inventory_Management.Infrastructure.Services.BackgroundTaskQueue>();
 builder.Services.AddHostedService<Inventory_Management.Api.Services.BackgroundWorkerService>();
+
+// Independent Expense Tracking & Management Module
+builder.Services.AddScoped(typeof(Inventory_Management.Application.Interfaces.Repositories.Expenses.IExpenseRepository<>),
+    typeof(Inventory_Management.Infrastructure.Persistence.Repositories.Expenses.ExpenseRepository<>));
+builder.Services.AddScoped<Inventory_Management.Application.Interfaces.Repositories.Expenses.IExpenseUnitOfWork,
+    Inventory_Management.Infrastructure.Persistence.Repositories.Expenses.ExpenseUnitOfWork>();
+builder.Services.AddScoped<Inventory_Management.Application.Interfaces.Services.Expenses.IExpenseAttachmentStorageService,
+    Inventory_Management.Infrastructure.Services.Expenses.ExpenseAttachmentStorageService>();
+builder.Services.AddScoped<Inventory_Management.Application.Interfaces.Services.Expenses.IExpenseDefaultSeederService,
+    Inventory_Management.Application.Services.Expenses.ExpenseDefaultSeederService>();
+builder.Services.AddScoped<Inventory_Management.Application.Interfaces.Services.Expenses.IExpenseAuditService,
+    Inventory_Management.Application.Services.Expenses.ExpenseAuditService>();
+builder.Services.AddScoped<Inventory_Management.Application.Interfaces.Services.Expenses.IExpenseSettingsService,
+    Inventory_Management.Application.Services.Expenses.ExpenseSettingsService>();
+builder.Services.AddScoped<Inventory_Management.Application.Interfaces.Services.Expenses.IExpenseCategoryService,
+    Inventory_Management.Application.Services.Expenses.ExpenseCategoryService>();
+builder.Services.AddScoped<Inventory_Management.Application.Interfaces.Services.Expenses.IExpensePaymentMethodService,
+    Inventory_Management.Application.Services.Expenses.ExpensePaymentMethodService>();
+builder.Services.AddScoped<Inventory_Management.Application.Interfaces.Services.Expenses.IExpenseBudgetService,
+    Inventory_Management.Application.Services.Expenses.ExpenseBudgetService>();
+builder.Services.AddScoped<Inventory_Management.Application.Interfaces.Services.Expenses.IExpenseService,
+    Inventory_Management.Application.Services.Expenses.ExpenseService>();
+builder.Services.AddScoped<Inventory_Management.Application.Interfaces.Services.Expenses.IRecurringExpenseService,
+    Inventory_Management.Application.Services.Expenses.RecurringExpenseService>();
+builder.Services.AddScoped<Inventory_Management.Application.Interfaces.Services.Expenses.IExpenseReportService,
+    Inventory_Management.Application.Services.Expenses.ExpenseReportService>();
+builder.Services.AddHostedService<Inventory_Management.Api.Services.RecurringExpenseBackgroundService>();
 
 builder.Services.AddIdentityCore<AppUser>(options =>
 {
