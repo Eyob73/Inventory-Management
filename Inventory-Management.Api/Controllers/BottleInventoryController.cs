@@ -57,4 +57,58 @@ public class BottleInventoryController : ControllerBase
             return BadRequest(new { detail = ex.Message });
         }
     }
+
+    [Authorize(Roles = "Admin,Manager")]
+    [HttpPost("add-full")]
+    public async Task<ActionResult<BottleInventoryDto>> AddFull([FromBody] AddFullBottlesCommand command)
+    {
+        try
+        {
+            command.User = User.Identity?.Name ?? "System";
+            if (string.IsNullOrWhiteSpace(command.IdempotencyKey))
+                command.IdempotencyKey = Request.Headers["Idempotency-Key"].FirstOrDefault();
+
+            var result = await _mediator.Send(command);
+            return Ok(result);
+        }
+        catch (KeyNotFoundException ex)
+        {
+            return NotFound(new { detail = ex.Message });
+        }
+        catch (ArgumentException ex)
+        {
+            return BadRequest(new { detail = ex.Message });
+        }
+        catch (InvalidOperationException ex)
+        {
+            return BadRequest(new { detail = ex.Message });
+        }
+    }
+
+    [Authorize(Roles = "Admin,Manager")]
+    [HttpPost("decrease-full")]
+    public async Task<ActionResult<BottleInventoryDto>> DecreaseFull([FromBody] DecreaseFullBottlesCommand command)
+    {
+        try
+        {
+            command.User = User.Identity?.Name ?? "System";
+            if (string.IsNullOrWhiteSpace(command.IdempotencyKey))
+                command.IdempotencyKey = Request.Headers["Idempotency-Key"].FirstOrDefault();
+
+            var result = await _mediator.Send(command);
+            return Ok(result);
+        }
+        catch (KeyNotFoundException ex)
+        {
+            return NotFound(new { detail = ex.Message });
+        }
+        catch (ArgumentException ex)
+        {
+            return BadRequest(new { detail = ex.Message });
+        }
+        catch (InvalidOperationException ex)
+        {
+            return BadRequest(new { detail = ex.Message });
+        }
+    }
 }

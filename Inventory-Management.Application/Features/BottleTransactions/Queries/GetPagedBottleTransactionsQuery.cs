@@ -1,6 +1,7 @@
 using Inventory_Management.Domain.Entities;
 using Inventory_Management.Application.Features.BottleTransactions.DTOs;
 using Inventory_Management.Application.Interfaces.Repositories;
+using Inventory_Management.Application.Interfaces.Services;
 using Inventory_Management.Application.DTOs.Common;
 using MediatR;
 using Microsoft.EntityFrameworkCore;
@@ -20,10 +21,17 @@ public class GetPagedBottleTransactionsQuery : IRequest<PagedResponse<BottleTran
 public class GetPagedBottleTransactionsQueryHandler : IRequestHandler<GetPagedBottleTransactionsQuery, PagedResponse<BottleTransactionDto>>
 {
     private readonly IGenericRepository<BottleTransaction> _repository;
+    private readonly IGenericRepository<Product>? _productRepository;
+    private readonly ICurrentTenant? _currentTenant;
 
-    public GetPagedBottleTransactionsQueryHandler(IGenericRepository<BottleTransaction> repository)
+    public GetPagedBottleTransactionsQueryHandler(
+        IGenericRepository<BottleTransaction> repository,
+        IGenericRepository<Product>? productRepository = null,
+        ICurrentTenant? currentTenant = null)
     {
         _repository = repository;
+        _productRepository = productRepository;
+        _currentTenant = currentTenant;
     }
 
     public async Task<PagedResponse<BottleTransactionDto>> Handle(GetPagedBottleTransactionsQuery request, CancellationToken cancellationToken)
@@ -37,7 +45,8 @@ public class GetPagedBottleTransactionsQueryHandler : IRequestHandler<GetPagedBo
         {
             var search = request.Request.Search.ToLower();
             query = query.Where(x => (x.BottleType != null && x.BottleType.Name.ToLower().Contains(search)) ||
-                                     (x.Customer != null && x.Customer.Name.ToLower().Contains(search)));
+                                     (x.Customer != null && x.Customer.Name.ToLower().Contains(search)) ||
+                                     (x.Notes != null && x.Notes.ToLower().Contains(search)));
         }
 
         if (request.Request.Status.HasValue)
@@ -62,7 +71,7 @@ public class GetPagedBottleTransactionsQueryHandler : IRequestHandler<GetPagedBo
                 Id = x.Id,
                 TenantId = x.TenantId,
                 BottleTypeId = x.BottleTypeId,
-                BottleTypeName = x.BottleType!.Name,
+                BottleTypeName = x.BottleType != null ? x.BottleType.Name : string.Empty,
                 CustomerId = x.CustomerId,
                 CustomerName = x.Customer != null ? x.Customer.Name : null,
                 TransactionType = x.TransactionType.ToString(),
@@ -79,6 +88,8 @@ public class GetPagedBottleTransactionsQueryHandler : IRequestHandler<GetPagedBo
                 CreatedAt = x.CreatedAt
             })
             .ToListAsync(cancellationToken);
+
+        await BottleTransactionProductResolver.PopulateAsync(items, _productRepository, _currentTenant?.TenantId, cancellationToken);
 
         return new PagedResponse<BottleTransactionDto>
         {

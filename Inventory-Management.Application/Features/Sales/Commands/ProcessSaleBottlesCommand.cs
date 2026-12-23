@@ -68,11 +68,18 @@ public class ProcessSaleBottlesCommandHandler : IRequestHandler<ProcessSaleBottl
         var remainingAdditional = Math.Max(0m, request.AdditionalBottleDeposit);
         Guid? lastBottleTypeId = null;
 
-        for (var i = 0; i < request.Items.Count; i++)
+        var indexedItems = request.Items
+            .Select((item, idx) => (Item: item, Index: idx, Product: products.FirstOrDefault(x => x.Id == item.ProductId)))
+            .Where(x => x.Product != null && x.Product.IsReturnable && x.Product.BottleTypeId.HasValue)
+            .OrderBy(x => x.Product!.BottleTypeId!.Value)
+            .ThenBy(x => x.Index)
+            .ToList();
+
+        foreach (var entry in indexedItems)
         {
-            var item = request.Items[i];
-            var product = products.FirstOrDefault(x => x.Id == item.ProductId);
-            if (product == null || !product.IsReturnable || !product.BottleTypeId.HasValue) continue;
+            var item = entry.Item;
+            var product = entry.Product!;
+            var i = entry.Index;
 
             var additionalForItem = (!item.IsBottleExchange && remainingAdditional > 0) ? remainingAdditional : 0m;
             if (additionalForItem > 0)
@@ -105,7 +112,7 @@ public class ProcessSaleBottlesCommandHandler : IRequestHandler<ProcessSaleBottl
             else
             {
                 issuedCount += item.Quantity;
-                lastBottleTypeId = product.BottleTypeId.Value;
+                lastBottleTypeId = product.BottleTypeId!.Value;
             }
         }
 

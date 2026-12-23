@@ -120,5 +120,42 @@ public interface IBottleInventorySyncService
         string? createdBy,
         string? idempotencyKey = null,
         CancellationToken cancellationToken = default);
+
+    /// <summary>
+    /// Directly adds full bottles to BottleInventory for a selected returnable product.
+    /// Increases FullBottles only, leaves EmptyBottles and Product.QuantityInStock unchanged,
+    /// and logs a Received transaction referencing the product.
+    /// </summary>
+    Task<BottleSyncResult> AddFullBottlesAsync(
+        Guid? tenantId,
+        Guid productId,
+        int quantity,
+        string? notes,
+        string? createdBy,
+        string? idempotencyKey = null,
+        CancellationToken cancellationToken = default);
+
+    /// <summary>
+    /// Directly decreases full bottles from BottleInventory while guaranteeing remaining FullBottles
+    /// stays greater than or equal to the total current stock of ALL non-deleted returnable products
+    /// configured to use that bottle type.
+    /// </summary>
+    Task<BottleSyncResult> DecreaseFullBottlesAsync(
+        Guid? tenantId,
+        Guid? bottleTypeId,
+        Guid? productId,
+        int quantity,
+        string? notes,
+        string? createdBy,
+        string? idempotencyKey = null,
+        CancellationToken cancellationToken = default);
+
+    /// <summary>
+    /// Checks whether a BottleTransaction with the given idempotency key already exists for the tenant.
+    /// </summary>
+    Task<bool> HasTransactionWithIdempotencyKeyAsync(
+        Guid? tenantId,
+        string idempotencyKey,
+        CancellationToken cancellationToken = default);
 }
 

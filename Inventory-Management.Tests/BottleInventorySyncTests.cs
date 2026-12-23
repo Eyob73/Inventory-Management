@@ -7,6 +7,7 @@ using Inventory_Management.Application.DTOs.SaleItem;
 using Inventory_Management.Application.Features.BottleInventory.Commands;
 using Inventory_Management.Application.Features.BottleInventory.Queries;
 using Inventory_Management.Application.Features.BottleReports.Queries;
+using Inventory_Management.Application.Features.BottleTransactions.Queries;
 using Inventory_Management.Application.Features.BottleTypes.Commands;
 using Inventory_Management.Application.Features.CustomerBottles.Commands;
 using Inventory_Management.Application.Features.Products.Commands;
@@ -53,11 +54,14 @@ public class BottleInventorySyncTests
         PurchaseService Purchases,
         SaleService Sales,
         AdjustBottleInventoryCommandHandler AdjustEmpty,
+        AddFullBottlesCommandHandler AddFull,
+        DecreaseFullBottlesCommandHandler DecreaseFull,
         ReturnBottleCommandHandler ReturnBottle,
         CreateProductCommandHandler CreateProduct,
         UpdateBottleTypeCommandHandler UpdateBottleType,
         GetBottleInventoryQueryHandler GetBottleInventory,
-        GetBottleDashboardStatsQueryHandler GetStats);
+        GetBottleDashboardStatsQueryHandler GetStats,
+        GetBottleTransactionsQueryHandler GetTransactions);
 
     private static Fixture CreateFixture(int initialFull = 100, int initialEmpty = 40, bool enableBottles = true, string? dbName = null)
     {
@@ -132,7 +136,7 @@ public class BottleInventorySyncTests
         var queueMock = new Mock<IBackgroundTaskQueue>();
         var storageMock = new Mock<IFileStorageService>();
 
-        var bottleSync = new BottleInventorySyncService(bInvRepo, bTxRepo, bBalRepo, tenantRepo, tenant);
+        var bottleSync = new BottleInventorySyncService(bInvRepo, bTxRepo, bBalRepo, tenantRepo, tenant, prodRepo, uow);
         var inventoryService = new InventoryService(
             prodRepo, txRepo, tenantRepo, tenant, uow, nsMock.Object, queueMock.Object,
             variantRepo, batchRepo, allocRepo, purItemRepo, bottleSync, bInvRepo);
@@ -153,19 +157,22 @@ public class BottleInventorySyncTests
             queueMock.Object, tenant, medMock.Object, variantRepo, batchRepo, allocRepo, txRepo, bottleSync);
 
         var adjustEmpty = new AdjustBottleInventoryCommandHandler(bottleSync, uow, nsMock.Object, queueMock.Object, tenant);
+        var addFull = new AddFullBottlesCommandHandler(bottleSync, bInvRepo, prodRepo, uow, nsMock.Object, queueMock.Object, tenant);
+        var decreaseFull = new DecreaseFullBottlesCommandHandler(bottleSync, bInvRepo, prodRepo, uow, nsMock.Object, queueMock.Object, tenant);
         var returnBottle = new ReturnBottleCommandHandler(bottleSync, bBalRepo, uow, nsMock.Object, queueMock.Object, tenant);
         var createProduct = new CreateProductCommandHandler(
             prodRepo, btRepo, uow, storageMock.Object, nsMock.Object,
             new GenericRepository<Category>(db), supRepo, queueMock.Object, tenant,
             null, variantRepo, txRepo, batchRepo, bottleSync);
         var updateBt = new UpdateBottleTypeCommandHandler(btRepo, bInvRepo, uow);
-        var getInv = new GetBottleInventoryQueryHandler(bInvRepo);
+        var getInv = new GetBottleInventoryQueryHandler(bInvRepo, prodRepo);
         var getStats = new GetBottleDashboardStatsQueryHandler(bInvRepo, bBalRepo, btRepo);
+        var getTxs = new GetBottleTransactionsQueryHandler(bTxRepo, prodRepo, tenant);
 
         return new Fixture(
             db, tenant, tid, bt.Id, cat.Id, cust.Id, prod.Id, bottleSync,
-            inventoryService, purchaseService, saleService, adjustEmpty, returnBottle,
-            createProduct, updateBt, getInv, getStats);
+            inventoryService, purchaseService, saleService, adjustEmpty, addFull, decreaseFull, returnBottle,
+            createProduct, updateBt, getInv, getStats, getTxs);
     }
 
     [Fact]
@@ -501,5 +508,385 @@ public class BottleInventorySyncTests
         Assert.Single(t2List);
         Assert.Equal(20, t2List[0].FullBottles);
         Assert.Equal(5, t2List[0].EmptyBottles);
+    }
+
+    [Fact]
+    public async Task AddFullBottles_ValidProduct_IncreasesFullOnly_RecordsProductAndUser_AndRejectsInvalid()
+    {
+        var f = CreateFixture(initialFull: 100, initialEmpty: 40);
+
+        // Add non-returnable product to confirm rejection
+        var nonReturnable = new Product
+        {
+            Id = Guid.NewGuid(),
+            TenantId = f.TenantId,
+            Name = "Plastic Water",
+            SKU = "PW-500",
+            Price = 20m,
+            Cost = 10m,
+            QuantityInStock = 10,
+            CategoryId = f.CategoryId,
+            IsReturnable = false,
+            BottleTypeId = null,
+            IsActive = true
+        };
+        f.Db.Products.Add(nonReturnable);
+        await f.Db.SaveChangesAsync();
+
+        await Assert.ThrowsAsync<InvalidOperationException>(() =>
+            f.AddFull.Handle(new AddFullBottlesCommand
+            {
+                ProductId = nonReturnable.Id,
+                Quantity = 10,
+                User = "manager-1"
+            }, CancellationToken.None));
+
+        await Assert.ThrowsAsync<ArgumentException>(() =>
+            f.AddFull.Handle(new AddFullBottlesCommand
+            {
+                ProductId = f.ProductId,
+                Quantity = 0,
+                User = "manager-1"
+            }, CancellationToken.None));
+
+        await Assert.ThrowsAsync<ArgumentException>(() =>
+            f.AddFull.Handle(new AddFullBottlesCommand
+            {
+                ProductId = f.ProductId,
+                Quantity = -5,
+                User = "manager-1"
+            }, CancellationToken.None));
+
+        var result = await f.AddFull.Handle(new AddFullBottlesCommand
+        {
+            ProductId = f.ProductId,
+            Quantity = 25,
+            Notes = "Restocked crate",
+            User = "manager-1",
+            IdempotencyKey = "add-full-1"
+        }, CancellationToken.None);
+
+        // Duplicate idempotency key must not double apply
+        var dupResult = await f.AddFull.Handle(new AddFullBottlesCommand
+        {
+            ProductId = f.ProductId,
+            Quantity = 25,
+            Notes = "Retry",
+            User = "manager-1",
+            IdempotencyKey = "add-full-1"
+        }, CancellationToken.None);
+
+        Assert.Equal(125, result.FullBottles);
+        Assert.Equal(40, result.EmptyBottles);
+        Assert.Equal(165, result.TotalBottles);
+        Assert.Equal(125, dupResult.FullBottles);
+
+        // Product stock itself is unchanged by direct bottle inventory addition
+        var prod = await f.Db.Products.FindAsync(f.ProductId);
+        Assert.Equal(100, prod!.QuantityInStock);
+
+        var txs = await f.GetTransactions.Handle(new GetBottleTransactionsQuery(), CancellationToken.None);
+        Assert.Single(txs);
+        Assert.Equal("Received", txs[0].TransactionType);
+        Assert.Equal(25, txs[0].Quantity);
+        Assert.Equal(100, txs[0].PreviousFullBottles);
+        Assert.Equal(125, txs[0].NewFullBottles);
+        Assert.Equal(40, txs[0].PreviousEmptyBottles);
+        Assert.Equal(40, txs[0].NewEmptyBottles);
+        Assert.Equal(f.ProductId, txs[0].ProductId);
+        Assert.Equal("Beer 330ml", txs[0].ProductName);
+        Assert.Equal("manager-1", txs[0].CreatedBy);
+        Assert.Contains("Beer 330ml", txs[0].Notes);
+    }
+
+    [Fact]
+    public async Task AddFullBottles_MultipleProductsSharingBottleType_UpdatesSingleInventoryRecord()
+    {
+        var f = CreateFixture(initialFull: 60, initialEmpty: 20);
+        var prodA = await f.Db.Products.FindAsync(f.ProductId);
+        prodA!.QuantityInStock = 30;
+        var prodB = new Product
+        {
+            Id = Guid.NewGuid(),
+            TenantId = f.TenantId,
+            Name = "Soda 330ml",
+            SKU = "SODA-330",
+            Price = 50m,
+            Cost = 30m,
+            QuantityInStock = 20,
+            CategoryId = f.CategoryId,
+            IsReturnable = true,
+            BottleTypeId = f.BottleTypeId,
+            IsActive = true
+        };
+        f.Db.Products.Add(prodB);
+        await f.Db.SaveChangesAsync();
+
+        await f.AddFull.Handle(new AddFullBottlesCommand
+        {
+            ProductId = prodA.Id,
+            Quantity = 15,
+            User = "admin-1"
+        }, CancellationToken.None);
+
+        await f.AddFull.Handle(new AddFullBottlesCommand
+        {
+            ProductId = prodB.Id,
+            Quantity = 25,
+            User = "admin-2"
+        }, CancellationToken.None);
+
+        var inventories = await f.Db.BottleInventories.Where(x => x.BottleTypeId == f.BottleTypeId).ToListAsync();
+        Assert.Single(inventories);
+        Assert.Equal(100, inventories[0].FullBottles);
+        Assert.Equal(20, inventories[0].EmptyBottles);
+
+        var txs = await f.GetTransactions.Handle(new GetBottleTransactionsQuery(), CancellationToken.None);
+        Assert.Equal(2, txs.Count);
+        Assert.Contains(txs, t => t.ProductId == prodA.Id && t.Quantity == 15 && t.CreatedBy == "admin-1");
+        Assert.Contains(txs, t => t.ProductId == prodB.Id && t.Quantity == 25 && t.CreatedBy == "admin-2");
+    }
+
+    [Fact]
+    public async Task DecreaseFullBottles_ValidatesTotalStockAcrossAllProductsUsingBottleType()
+    {
+        // Prompt canonical scenario: Full=100, Product A=40, Product B=30, Required=70
+        var f = CreateFixture(initialFull: 100, initialEmpty: 40);
+        var prodA = await f.Db.Products.FindAsync(f.ProductId);
+        prodA!.QuantityInStock = 40;
+        var prodB = new Product
+        {
+            Id = Guid.NewGuid(),
+            TenantId = f.TenantId,
+            Name = "Product B",
+            SKU = "PRODB-330",
+            Price = 70m,
+            Cost = 45m,
+            QuantityInStock = 30,
+            CategoryId = f.CategoryId,
+            IsReturnable = true,
+            BottleTypeId = f.BottleTypeId,
+            IsActive = true
+        };
+        f.Db.Products.Add(prodB);
+        await f.Db.SaveChangesAsync();
+
+        var initialDto = (await f.GetBottleInventory.Handle(new GetBottleInventoryQuery(), CancellationToken.None)).Single();
+        Assert.Equal(100, initialDto.FullBottles);
+        Assert.Equal(40, initialDto.EmptyBottles);
+        Assert.Equal(140, initialDto.TotalBottles);
+        Assert.Equal(70, initialDto.RequiredFullBottles);
+        Assert.Equal(30, initialDto.RemovableFullBottles);
+        Assert.Equal(2, initialDto.LinkedProductsCount);
+
+        // Decreasing 40 rejected (even when selecting only Product A whose stock is 40)
+        var ex = await Assert.ThrowsAsync<InvalidOperationException>(() =>
+            f.DecreaseFull.Handle(new DecreaseFullBottlesCommand
+            {
+                BottleTypeId = f.BottleTypeId,
+                ProductId = prodA.Id,
+                Quantity = 40,
+                User = "admin-1"
+            }, CancellationToken.None));
+        Assert.Contains("70", ex.Message);
+        Assert.Contains("30", ex.Message);
+
+        // Decreasing 20 allowed -> remaining 80
+        var after20 = await f.DecreaseFull.Handle(new DecreaseFullBottlesCommand
+        {
+            BottleTypeId = f.BottleTypeId,
+            Quantity = 20,
+            Notes = "Surplus removed",
+            User = "admin-1",
+            IdempotencyKey = "dec-20"
+        }, CancellationToken.None);
+        Assert.Equal(80, after20.FullBottles);
+        Assert.Equal(10, after20.RemovableFullBottles);
+
+        // Duplicate idempotency key does not decrease twice
+        var dup20 = await f.DecreaseFull.Handle(new DecreaseFullBottlesCommand
+        {
+            BottleTypeId = f.BottleTypeId,
+            Quantity = 20,
+            User = "admin-1",
+            IdempotencyKey = "dec-20"
+        }, CancellationToken.None);
+        Assert.Equal(80, dup20.FullBottles);
+
+        // Decreasing 10 more allowed -> remaining 70 (exact match to required)
+        var after30 = await f.DecreaseFull.Handle(new DecreaseFullBottlesCommand
+        {
+            BottleTypeId = f.BottleTypeId,
+            Quantity = 10,
+            User = "admin-1"
+        }, CancellationToken.None);
+        Assert.Equal(70, after30.FullBottles);
+        Assert.Equal(0, after30.RemovableFullBottles);
+
+        // Product stock now requires all available bottles -> decreasing even 1 is rejected
+        await Assert.ThrowsAsync<InvalidOperationException>(() =>
+            f.DecreaseFull.Handle(new DecreaseFullBottlesCommand
+            {
+                BottleTypeId = f.BottleTypeId,
+                Quantity = 1,
+                User = "admin-1"
+            }, CancellationToken.None));
+
+        // Increasing product stock raises required and prevents decrease even if bottles exist
+        prodB.QuantityInStock = 50; // Required is now 90 (> 70 full)
+        await f.Db.SaveChangesAsync();
+        var updatedDto = (await f.GetBottleInventory.Handle(new GetBottleInventoryQuery(), CancellationToken.None)).Single();
+        Assert.Equal(90, updatedDto.RequiredFullBottles);
+        Assert.Equal(0, updatedDto.RemovableFullBottles);
+
+        // Reducing product stock frees up removable full bottles
+        prodB.QuantityInStock = 10; // Required is now 50 (<= 70 full => 20 removable)
+        await f.Db.SaveChangesAsync();
+        var freedDto = (await f.GetBottleInventory.Handle(new GetBottleInventoryQuery(), CancellationToken.None)).Single();
+        Assert.Equal(50, freedDto.RequiredFullBottles);
+        Assert.Equal(20, freedDto.RemovableFullBottles);
+
+        var finalRes = await f.DecreaseFull.Handle(new DecreaseFullBottlesCommand
+        {
+            BottleTypeId = f.BottleTypeId,
+            Quantity = 15,
+            User = "admin-1"
+        }, CancellationToken.None);
+        Assert.Equal(55, finalRes.FullBottles);
+        Assert.Equal(5, finalRes.RemovableFullBottles);
+    }
+
+    [Fact]
+    public async Task DashboardStats_ReturnsTotalBottlesFullPlusEmpty_AndExcludesSoftDeletedBottleTypes()
+    {
+        var f = CreateFixture(initialFull: 85, initialEmpty: 35);
+        var deletedBt = new BottleType
+        {
+            Id = Guid.NewGuid(),
+            TenantId = f.TenantId,
+            Name = "Deleted Type",
+            IsActive = false,
+            IsDeleted = true,
+            DeletedAt = DateTime.UtcNow
+        };
+        f.Db.BottleTypes.Add(deletedBt);
+        f.Db.BottleInventories.Add(new BottleInventory
+        {
+            Id = Guid.NewGuid(),
+            TenantId = f.TenantId,
+            BottleTypeId = deletedBt.Id,
+            FullBottles = 500,
+            EmptyBottles = 200
+        });
+        await f.Db.SaveChangesAsync();
+
+        var stats = await f.GetStats.Handle(new GetBottleDashboardStatsQuery(), CancellationToken.None);
+        Assert.Equal(1, stats.TotalBottleTypes);
+        Assert.Equal(85, stats.TotalFullBottles);
+        Assert.Equal(35, stats.TotalEmptyBottles);
+        Assert.Equal(120, stats.TotalBottles);
+
+        // Soft-deleted product name still resolves in historical bottle transaction DTO
+        await f.AddFull.Handle(new AddFullBottlesCommand
+        {
+            ProductId = f.ProductId,
+            Quantity = 5,
+            User = "admin-1"
+        }, CancellationToken.None);
+        var prod = await f.Db.Products.FindAsync(f.ProductId);
+        prod!.IsDeleted = true;
+        prod.DeletedAt = DateTime.UtcNow;
+        await f.Db.SaveChangesAsync();
+
+        var txs = await f.GetTransactions.Handle(new GetBottleTransactionsQuery(), CancellationToken.None);
+        Assert.Single(txs);
+        Assert.Equal(f.ProductId, txs[0].ProductId);
+        Assert.Equal("Beer 330ml", txs[0].ProductName);
+    }
+
+    [Fact]
+    public async Task ConcurrentBottleDecreases_SerializeViaBottleTypeLock_AndPreventOverReduction()
+    {
+        // Simulates PostgreSQL pg_advisory_xact_lock using a SemaphoreSlim in InMemory provider tests
+        var dbName = $"BottleConcurrency_{Guid.NewGuid()}";
+        var tid = Guid.NewGuid();
+        var btId = Guid.NewGuid();
+        var catId = Guid.NewGuid();
+        var prodId = Guid.NewGuid();
+        var sharedLock = new SemaphoreSlim(1, 1);
+
+        var seedOptions = new DbContextOptionsBuilder<AppDbContext>().UseInMemoryDatabase(dbName).Options;
+        var seedTenant = new TestCurrentTenant();
+        seedTenant.SetTenant(tid);
+        using (var seedDb = new AppDbContext(seedOptions, seedTenant))
+        {
+            seedDb.Tenants.Add(new Tenant { Id = tid, Name = "T", Code = "C1", IsActive = true, EnableBottleManagement = true });
+            seedDb.Categories.Add(new Category { Id = catId, TenantId = tid, Name = "Drinks", IsActive = true });
+            seedDb.BottleTypes.Add(new BottleType { Id = btId, TenantId = tid, Name = "Shared 330ml", IsActive = true });
+            seedDb.BottleInventories.Add(new BottleInventory { Id = Guid.NewGuid(), TenantId = tid, BottleTypeId = btId, FullBottles = 100, EmptyBottles = 20 });
+            seedDb.Products.Add(new Product { Id = prodId, TenantId = tid, Name = "Drink A", SKU = "DA", Price = 10m, Cost = 5m, QuantityInStock = 70, CategoryId = catId, IsReturnable = true, BottleTypeId = btId, IsActive = true });
+            seedDb.SaveChanges();
+        }
+
+        async Task<bool> TryDecrease20Async(string user)
+        {
+            var tenant = new TestCurrentTenant();
+            tenant.SetTenant(tid);
+            var opts = new DbContextOptionsBuilder<AppDbContext>().UseInMemoryDatabase(dbName).Options;
+            using var db = new AppDbContext(opts, tenant);
+            var uow = new LockingTestUnitOfWork(db, sharedLock);
+            var bInvRepo = new GenericRepository<BottleInventory>(db);
+            var bTxRepo = new GenericRepository<BottleTransaction>(db);
+            var bBalRepo = new GenericRepository<CustomerBottleBalance>(db);
+            var tenantRepo = new GenericRepository<Tenant>(db);
+            var prodRepo = new GenericRepository<Product>(db);
+            var sync = new BottleInventorySyncService(bInvRepo, bTxRepo, bBalRepo, tenantRepo, tenant, prodRepo, uow);
+            var handler = new DecreaseFullBottlesCommandHandler(sync, bInvRepo, prodRepo, uow, currentTenant: tenant);
+            try
+            {
+                await handler.Handle(new DecreaseFullBottlesCommand
+                {
+                    BottleTypeId = btId,
+                    Quantity = 20,
+                    User = user
+                }, CancellationToken.None);
+                return true;
+            }
+            catch (InvalidOperationException)
+            {
+                return false;
+            }
+        }
+
+        // Only 30 bottles are removable (100 - 70), so exactly ONE of the two concurrent -20 requests must succeed!
+        var results = await Task.WhenAll(TryDecrease20Async("u1"), TryDecrease20Async("u2"));
+        Assert.Single(results, r => r);
+        Assert.Single(results, r => !r);
+
+        using var verifyDb = new AppDbContext(seedOptions, seedTenant);
+        var inv = await verifyDb.BottleInventories.SingleAsync(x => x.BottleTypeId == btId);
+        Assert.Equal(80, inv.FullBottles);
+        Assert.Single(await verifyDb.BottleTransactions.ToListAsync());
+    }
+
+    private sealed class LockingTestUnitOfWork(AppDbContext db, SemaphoreSlim gate) : IUnitOfWork
+    {
+        public Task<int> SaveChangesAsync(CancellationToken cancellationToken = default) => db.SaveChangesAsync(cancellationToken);
+
+        public async Task ExecuteInTransactionAsync(Func<Task> operation, CancellationToken cancellationToken = default)
+        {
+            await gate.WaitAsync(cancellationToken);
+            try
+            {
+                await operation();
+            }
+            finally
+            {
+                gate.Release();
+            }
+        }
+
+        public Task AcquireBottleTypeLockAsync(Guid? tenantId, Guid bottleTypeId, CancellationToken cancellationToken = default)
+            => Task.CompletedTask;
     }
 }
