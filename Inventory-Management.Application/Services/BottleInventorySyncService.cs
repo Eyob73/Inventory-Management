@@ -17,19 +17,25 @@ public class BottleInventorySyncService : IBottleInventorySyncService
     private readonly IGenericRepository<CustomerBottleBalance> _balRepo;
     private readonly IGenericRepository<Tenant> _tenantRepo;
     private readonly ICurrentTenant? _currentTenant;
+    private readonly IGenericRepository<Product>? _productRepo;
+    private readonly IUnitOfWork? _unitOfWork;
 
     public BottleInventorySyncService(
         IGenericRepository<BottleInventory> invRepo,
         IGenericRepository<BottleTransaction> txRepo,
         IGenericRepository<CustomerBottleBalance> balRepo,
         IGenericRepository<Tenant> tenantRepo,
-        ICurrentTenant? currentTenant = null)
+        ICurrentTenant? currentTenant = null,
+        IGenericRepository<Product>? productRepo = null,
+        IUnitOfWork? unitOfWork = null)
     {
         _invRepo = invRepo;
         _txRepo = txRepo;
         _balRepo = balRepo;
         _tenantRepo = tenantRepo;
         _currentTenant = currentTenant;
+        _productRepo = productRepo;
+        _unitOfWork = unitOfWork;
     }
 
     public async Task<bool> IsEnabledForTenantAsync(Guid? tenantId, CancellationToken cancellationToken = default)
@@ -65,6 +71,10 @@ public class BottleInventorySyncService : IBottleInventorySyncService
             return new BottleSyncResult(product.BottleTypeId.Value, 0, 0, 0, 0, null, SkippedAsDuplicate: true);
 
         var bottleTypeId = product.BottleTypeId.Value;
+        await AcquireLockAsync(tenantId, bottleTypeId, cancellationToken);
+        if (normalizedKey != null && await TransactionExistsAsync(tenantId, normalizedKey, cancellationToken))
+            return new BottleSyncResult(bottleTypeId, 0, 0, 0, 0, null, SkippedAsDuplicate: true);
+
         var inventory = await GetOrCreateInventoryAsync(tenantId, bottleTypeId, cancellationToken);
 
         var prevFull = inventory.FullBottles;
@@ -138,6 +148,7 @@ public class BottleInventorySyncService : IBottleInventorySyncService
             ?? throw new InvalidOperationException($"Returnable product '{product.Name}' is missing a bottle type.");
 
         var effectiveTenantId = tenantId ?? _currentTenant?.TenantId ?? product.TenantId;
+        await AcquireLockAsync(effectiveTenantId, bottleTypeId, cancellationToken);
         var normalizedKey = NormalizeKey(idempotencyKey);
         if (normalizedKey != null && await TransactionExistsAsync(effectiveTenantId, normalizedKey, cancellationToken))
             return new BottleSyncResult(bottleTypeId, 0, 0, 0, 0, null, SkippedAsDuplicate: true);
@@ -200,6 +211,7 @@ public class BottleInventorySyncService : IBottleInventorySyncService
             ?? throw new InvalidOperationException($"Returnable product '{product.Name}' is missing a bottle type.");
 
         var effectiveTenantId = tenantId ?? _currentTenant?.TenantId ?? product.TenantId;
+        await AcquireLockAsync(effectiveTenantId, bottleTypeId, cancellationToken);
         var normalizedKey = NormalizeKey(idempotencyKey);
         if (normalizedKey != null && await TransactionExistsAsync(effectiveTenantId, normalizedKey, cancellationToken))
             return new BottleSyncResult(bottleTypeId, 0, 0, 0, 0, null, SkippedAsDuplicate: true);
@@ -267,6 +279,10 @@ public class BottleInventorySyncService : IBottleInventorySyncService
             return new BottleSyncResult(product.BottleTypeId.Value, 0, 0, 0, 0, null, SkippedAsDuplicate: true);
 
         var bottleTypeId = product.BottleTypeId.Value;
+        await AcquireLockAsync(effectiveTenantId, bottleTypeId, cancellationToken);
+        if (normalizedKey != null && await TransactionExistsAsync(effectiveTenantId, normalizedKey, cancellationToken))
+            return new BottleSyncResult(bottleTypeId, 0, 0, 0, 0, null, SkippedAsDuplicate: true);
+
         var inventory = await GetOrCreateInventoryAsync(effectiveTenantId, bottleTypeId, cancellationToken);
 
         if (inventory.FullBottles < quantity)
@@ -381,6 +397,10 @@ public class BottleInventorySyncService : IBottleInventorySyncService
             return new BottleSyncResult(product.BottleTypeId.Value, 0, 0, 0, 0, null, SkippedAsDuplicate: true);
 
         var bottleTypeId = product.BottleTypeId.Value;
+        await AcquireLockAsync(effectiveTenantId, bottleTypeId, cancellationToken);
+        if (normalizedKey != null && await TransactionExistsAsync(effectiveTenantId, normalizedKey, cancellationToken))
+            return new BottleSyncResult(bottleTypeId, 0, 0, 0, 0, null, SkippedAsDuplicate: true);
+
         var inventory = await _invRepo.Query()
             .FirstOrDefaultAsync(x => x.BottleTypeId == bottleTypeId, cancellationToken);
         if (inventory == null)
@@ -470,6 +490,7 @@ public class BottleInventorySyncService : IBottleInventorySyncService
         CancellationToken cancellationToken = default)
     {
         var effectiveTenantId = tenantId ?? _currentTenant?.TenantId;
+        await AcquireLockAsync(effectiveTenantId, bottleTypeId, cancellationToken);
         var normalizedKey = NormalizeKey(idempotencyKey);
         if (normalizedKey != null && await TransactionExistsAsync(effectiveTenantId, normalizedKey, cancellationToken))
             return new BottleSyncResult(bottleTypeId, 0, 0, 0, 0, null, SkippedAsDuplicate: true);
@@ -566,6 +587,7 @@ public class BottleInventorySyncService : IBottleInventorySyncService
             throw new ArgumentException("Refund amount cannot be negative.");
 
         var effectiveTenantId = tenantId ?? _currentTenant?.TenantId;
+        await AcquireLockAsync(effectiveTenantId, bottleTypeId, cancellationToken);
         var normalizedKey = NormalizeKey(idempotencyKey);
         if (normalizedKey != null && await TransactionExistsAsync(effectiveTenantId, normalizedKey, cancellationToken))
             return new BottleSyncResult(bottleTypeId, 0, 0, 0, 0, null, SkippedAsDuplicate: true);
@@ -619,6 +641,198 @@ public class BottleInventorySyncService : IBottleInventorySyncService
         await _txRepo.AddAsync(tx);
         return new BottleSyncResult(bottleTypeId, prevFull, inventory.FullBottles, prevEmpty, inventory.EmptyBottles, tx);
     }
+
+    public async Task<BottleSyncResult> AddFullBottlesAsync(
+        Guid? tenantId,
+        Guid productId,
+        int quantity,
+        string? notes,
+        string? createdBy,
+        string? idempotencyKey = null,
+        CancellationToken cancellationToken = default)
+    {
+        if (quantity <= 0)
+            throw new ArgumentException("Quantity of full bottles to add must be a positive number greater than zero.");
+
+        if (_productRepo == null)
+            throw new InvalidOperationException("Product repository is not configured for BottleInventorySyncService.");
+
+        var effectiveTenantId = tenantId ?? _currentTenant?.TenantId;
+        var normalizedKey = NormalizeKey(idempotencyKey);
+        if (normalizedKey != null && await TransactionExistsAsync(effectiveTenantId, normalizedKey, cancellationToken))
+            return new BottleSyncResult(Guid.Empty, 0, 0, 0, 0, null, SkippedAsDuplicate: true);
+
+        var product = await _productRepo.Query()
+            .Include(p => p.BottleType)
+            .FirstOrDefaultAsync(p => p.Id == productId && !p.IsDeleted, cancellationToken)
+            ?? throw new KeyNotFoundException("Selected product was not found.");
+
+        if (!product.IsReturnable || !product.BottleTypeId.HasValue || product.BottleType == null || product.BottleType.IsDeleted)
+            throw new InvalidOperationException($"Product '{product.Name}' is not configured to use bottle management.");
+
+        var bottleTypeId = product.BottleTypeId.Value;
+        effectiveTenantId ??= product.TenantId;
+
+        await AcquireLockAsync(effectiveTenantId, bottleTypeId, cancellationToken);
+        if (normalizedKey != null && await TransactionExistsAsync(effectiveTenantId, normalizedKey, cancellationToken))
+            return new BottleSyncResult(bottleTypeId, 0, 0, 0, 0, null, SkippedAsDuplicate: true);
+
+        var inventory = await GetOrCreateInventoryAsync(effectiveTenantId, bottleTypeId, cancellationToken);
+        var prevFull = inventory.FullBottles;
+        var prevEmpty = inventory.EmptyBottles;
+
+        inventory.FullBottles = checked(inventory.FullBottles + quantity);
+        inventory.LastUpdatedAt = DateTime.UtcNow;
+
+        var reasonPart = string.IsNullOrWhiteSpace(notes) ? string.Empty : $" Note: {notes.Trim()}";
+        var tx = new BottleTransaction
+        {
+            Id = Guid.NewGuid(),
+            TenantId = effectiveTenantId ?? inventory.TenantId,
+            BottleTypeId = bottleTypeId,
+            TransactionType = BottleTransactionType.Received,
+            Quantity = quantity,
+            PreviousFullBottles = prevFull,
+            NewFullBottles = inventory.FullBottles,
+            PreviousEmptyBottles = prevEmpty,
+            NewEmptyBottles = inventory.EmptyBottles,
+            ReferenceType = "FullBottleAdd",
+            ReferenceId = product.Id,
+            IdempotencyKey = normalizedKey,
+            Notes = Truncate($"Added {quantity} full bottle(s) for {product.Name} ({product.SKU}).{reasonPart}", 500),
+            CreatedBy = Truncate(createdBy, 100),
+            CreatedAt = DateTime.UtcNow
+        };
+
+        await _txRepo.AddAsync(tx);
+        return new BottleSyncResult(bottleTypeId, prevFull, inventory.FullBottles, prevEmpty, inventory.EmptyBottles, tx);
+    }
+
+    public async Task<BottleSyncResult> DecreaseFullBottlesAsync(
+        Guid? tenantId,
+        Guid? bottleTypeId,
+        Guid? productId,
+        int quantity,
+        string? notes,
+        string? createdBy,
+        string? idempotencyKey = null,
+        CancellationToken cancellationToken = default)
+    {
+        if (quantity <= 0)
+            throw new ArgumentException("Quantity of full bottles to decrease must be a positive number greater than zero.");
+
+        if (_productRepo == null)
+            throw new InvalidOperationException("Product repository is not configured for BottleInventorySyncService.");
+
+        var effectiveTenantId = tenantId ?? _currentTenant?.TenantId;
+        var normalizedKey = NormalizeKey(idempotencyKey);
+        if (normalizedKey != null && await TransactionExistsAsync(effectiveTenantId, normalizedKey, cancellationToken))
+            return new BottleSyncResult(bottleTypeId ?? Guid.Empty, 0, 0, 0, 0, null, SkippedAsDuplicate: true);
+
+        Product? selectedProduct = null;
+        if (productId.HasValue && productId.Value != Guid.Empty)
+        {
+            selectedProduct = await _productRepo.Query()
+                .Include(p => p.BottleType)
+                .FirstOrDefaultAsync(p => p.Id == productId.Value && !p.IsDeleted, cancellationToken)
+                ?? throw new KeyNotFoundException("Selected product was not found.");
+
+            if (!selectedProduct.IsReturnable || !selectedProduct.BottleTypeId.HasValue)
+                throw new InvalidOperationException($"Product '{selectedProduct.Name}' is not configured to use bottle management.");
+
+            if (bottleTypeId.HasValue && bottleTypeId.Value != Guid.Empty && bottleTypeId.Value != selectedProduct.BottleTypeId.Value)
+                throw new ArgumentException("Selected product does not use the specified bottle type.");
+
+            bottleTypeId = selectedProduct.BottleTypeId.Value;
+            effectiveTenantId ??= selectedProduct.TenantId;
+        }
+
+        if (!bottleTypeId.HasValue || bottleTypeId.Value == Guid.Empty)
+            throw new ArgumentException("A valid bottle type or returnable product must be specified.");
+
+        var resolvedBottleTypeId = bottleTypeId.Value;
+        await AcquireLockAsync(effectiveTenantId, resolvedBottleTypeId, cancellationToken);
+        if (normalizedKey != null && await TransactionExistsAsync(effectiveTenantId, normalizedKey, cancellationToken))
+            return new BottleSyncResult(resolvedBottleTypeId, 0, 0, 0, 0, null, SkippedAsDuplicate: true);
+
+        var inventory = await _invRepo.Query()
+            .Include(x => x.BottleType)
+            .FirstOrDefaultAsync(x => x.BottleTypeId == resolvedBottleTypeId, cancellationToken);
+        if (inventory == null)
+            throw new InvalidOperationException("Bottle inventory record not found for the selected bottle type.");
+
+        // Validate against ALL non-deleted returnable products configured to use this bottle type.
+        var linkedProducts = await _productRepo.Query()
+            .AsNoTracking()
+            .Where(p => !p.IsDeleted && p.IsReturnable && p.BottleTypeId == resolvedBottleTypeId)
+            .Select(p => new { p.Id, p.Name, p.SKU, p.QuantityInStock })
+            .ToListAsync(cancellationToken);
+
+        var totalRequiredByProducts = linkedProducts.Sum(p => Math.Max(0, p.QuantityInStock));
+        var currentFull = inventory.FullBottles;
+        var maxRemovable = Math.Max(0, currentFull - totalRequiredByProducts);
+        var remainingAfterDecrease = currentFull - quantity;
+        var bottleTypeName = inventory.BottleType?.Name ?? "Selected bottle type";
+
+        if (quantity > currentFull || remainingAfterDecrease < totalRequiredByProducts)
+        {
+            throw new InvalidOperationException(
+                $"Cannot decrease {quantity} full bottle(s) for '{bottleTypeName}'. " +
+                $"Current full bottles: {currentFull}. " +
+                $"Required by product stock ({linkedProducts.Count} product(s)): {totalRequiredByProducts}. " +
+                $"Maximum removable: {maxRemovable}. " +
+                $"Remaining full bottles ({remainingAfterDecrease}) would be lower than the required product stock ({totalRequiredByProducts}).");
+        }
+
+        var prevFull = inventory.FullBottles;
+        var prevEmpty = inventory.EmptyBottles;
+        inventory.FullBottles = remainingAfterDecrease;
+        inventory.LastUpdatedAt = DateTime.UtcNow;
+
+        var productPart = selectedProduct != null
+            ? $" (Product: {selectedProduct.Name} ({selectedProduct.SKU}))"
+            : string.Empty;
+        var reasonPart = string.IsNullOrWhiteSpace(notes) ? string.Empty : $" Note: {notes.Trim()}";
+
+        var tx = new BottleTransaction
+        {
+            Id = Guid.NewGuid(),
+            TenantId = effectiveTenantId ?? inventory.TenantId,
+            BottleTypeId = resolvedBottleTypeId,
+            TransactionType = BottleTransactionType.Adjustment,
+            Quantity = -quantity,
+            PreviousFullBottles = prevFull,
+            NewFullBottles = inventory.FullBottles,
+            PreviousEmptyBottles = prevEmpty,
+            NewEmptyBottles = inventory.EmptyBottles,
+            ReferenceType = "FullBottleDecrease",
+            ReferenceId = selectedProduct?.Id,
+            IdempotencyKey = normalizedKey,
+            Notes = Truncate($"Decreased {quantity} full bottle(s){productPart}.{reasonPart}", 500),
+            CreatedBy = Truncate(createdBy, 100),
+            CreatedAt = DateTime.UtcNow
+        };
+
+        await _txRepo.AddAsync(tx);
+        return new BottleSyncResult(resolvedBottleTypeId, prevFull, inventory.FullBottles, prevEmpty, inventory.EmptyBottles, tx);
+    }
+
+    public Task<bool> HasTransactionWithIdempotencyKeyAsync(
+        Guid? tenantId,
+        string idempotencyKey,
+        CancellationToken cancellationToken = default)
+    {
+        var normalizedKey = NormalizeKey(idempotencyKey);
+        if (normalizedKey == null)
+            return Task.FromResult(false);
+
+        return TransactionExistsAsync(tenantId ?? _currentTenant?.TenantId, normalizedKey, cancellationToken);
+    }
+
+    private Task AcquireLockAsync(Guid? tenantId, Guid bottleTypeId, CancellationToken cancellationToken)
+        => _unitOfWork != null
+            ? _unitOfWork.AcquireBottleTypeLockAsync(tenantId, bottleTypeId, cancellationToken)
+            : Task.CompletedTask;
 
     private async Task<BottleInventory> GetOrCreateInventoryAsync(
         Guid? tenantId,

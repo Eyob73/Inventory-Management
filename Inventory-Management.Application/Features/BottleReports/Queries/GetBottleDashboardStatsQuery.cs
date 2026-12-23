@@ -28,15 +28,29 @@ public class GetBottleDashboardStatsQueryHandler : IRequestHandler<GetBottleDash
 
     public async Task<BottleDashboardStatsDto> Handle(GetBottleDashboardStatsQuery request, CancellationToken cancellationToken)
     {
-        var inventory = await _invRepo.Query().AsNoTracking().ToListAsync(cancellationToken);
+        var activeBottleTypeIds = await _btRepo.Query()
+            .AsNoTracking()
+            .Select(bt => bt.Id)
+            .ToListAsync(cancellationToken);
+
+        var inventory = activeBottleTypeIds.Count == 0
+            ? new List<Inventory_Management.Domain.Entities.BottleInventory>()
+            : await _invRepo.Query()
+                .AsNoTracking()
+                .Where(x => activeBottleTypeIds.Contains(x.BottleTypeId))
+                .ToListAsync(cancellationToken);
+
         var balances = await _balRepo.Query().AsNoTracking().ToListAsync(cancellationToken);
-        var bottleTypes = await _btRepo.Query().CountAsync(cancellationToken);
+
+        var totalFull = inventory.Sum(x => x.FullBottles);
+        var totalEmpty = inventory.Sum(x => x.EmptyBottles);
 
         return new BottleDashboardStatsDto
         {
-            TotalBottleTypes = bottleTypes,
-            TotalFullBottles = inventory.Sum(x => x.FullBottles),
-            TotalEmptyBottles = inventory.Sum(x => x.EmptyBottles),
+            TotalBottleTypes = activeBottleTypeIds.Count,
+            TotalFullBottles = totalFull,
+            TotalEmptyBottles = totalEmpty,
+            TotalBottles = totalFull + totalEmpty,
             TotalBottlesWithCustomers = inventory.Sum(x => x.WithCustomers),
             TotalDamagedBottles = inventory.Sum(x => x.DamagedBottles),
             TotalLostBottles = inventory.Sum(x => x.LostBottles),
