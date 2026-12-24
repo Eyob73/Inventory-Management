@@ -75,8 +75,19 @@ public class BottleTypesController : ControllerBase
     [HttpDelete("{id}")]
     public async Task<ActionResult> Delete(Guid id)
     {
-        var result = await _mediator.Send(new DeleteBottleTypeCommand { Id = id });
-        if (!result) return NotFound();
-        return NoContent();
+        try
+        {
+            var result = await _mediator.Send(new DeleteBottleTypeCommand { Id = id });
+            if (!result) return NotFound(new { detail = "Bottle type not found." });
+            return NoContent();
+        }
+        catch (ArgumentException ex)
+        {
+            return BadRequest(new { detail = ex.Message });
+        }
+        catch (InvalidOperationException ex)
+        {
+            return Conflict(new { detail = ex.Message });
+        }
     }
 }

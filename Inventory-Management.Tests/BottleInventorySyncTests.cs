@@ -889,4 +889,55 @@ public class BottleInventorySyncTests
         public Task AcquireBottleTypeLockAsync(Guid? tenantId, Guid bottleTypeId, CancellationToken cancellationToken = default)
             => Task.CompletedTask;
     }
+
+    [Fact]
+    public async Task DeleteBottleType_BlocksActiveProductsOrCustomerBalances_AndSoftDeletesWhenUnused()
+    {
+        var f = CreateFixture(initialFull: 0, initialEmpty: 0);
+        var btRepo = new GenericRepository<BottleType>(f.Db);
+        var prodRepo = new GenericRepository<Product>(f.Db);
+        var balRepo = new GenericRepository<CustomerBottleBalance>(f.Db);
+        var uow = new TestUnitOfWork(f.Db);
+        var deleteHandler = new DeleteBottleTypeCommandHandler(btRepo, uow, prodRepo, balRepo);
+
+        // Blocked while assigned to active product
+        var prodEx = await Assert.ThrowsAsync<InvalidOperationException>(() =>
+            deleteHandler.Handle(new DeleteBottleTypeCommand { Id = f.BottleTypeId }, CancellationToken.None));
+        Assert.Contains("active product", prodEx.Message);
+
+        // Detach product, add unreturned customer balance -> blocked
+        var prod = await f.Db.Products.FindAsync(f.ProductId);
+        prod!.IsReturnable = false;
+        prod.BottleTypeId = null;
+        f.Db.CustomerBottleBalances.Add(new CustomerBottleBalance
+        {
+            Id = Guid.NewGuid(),
+            TenantId = f.TenantId,
+            CustomerId = f.CustomerId,
+            BottleTypeId = f.BottleTypeId,
+            Balance = 3,
+            TotalDeposit = 60m
+        });
+        await f.Db.SaveChangesAsync();
+
+        var balEx = await Assert.ThrowsAsync<InvalidOperationException>(() =>
+            deleteHandler.Handle(new DeleteBottleTypeCommand { Id = f.BottleTypeId }, CancellationToken.None));
+        Assert.Contains("unreturned bottle", balEx.Message);
+
+        // Clear balance -> soft delete succeeds and hides from active queries while keeping row in DB
+        var bal = await f.Db.CustomerBottleBalances.SingleAsync(x => x.BottleTypeId == f.BottleTypeId);
+        bal.Balance = 0;
+        await f.Db.SaveChangesAsync();
+
+        var deleted = await deleteHandler.Handle(new DeleteBottleTypeCommand { Id = f.BottleTypeId }, CancellationToken.None);
+        Assert.True(deleted);
+
+        var activeList = await f.Db.BottleTypes.ToListAsync();
+        Assert.Empty(activeList);
+
+        var rawRow = await f.Db.BottleTypes.IgnoreQueryFilters().SingleAsync(x => x.Id == f.BottleTypeId);
+        Assert.True(rawRow.IsDeleted);
+        Assert.False(rawRow.IsActive);
+        Assert.NotNull(rawRow.DeletedAt);
+    }
 }
