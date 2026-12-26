@@ -1369,18 +1369,19 @@ public static class CompositePdfGenerator
         PurchasesReportDto purchases,
         InventoryReportDto inventory)
     {
-        QuestPDF.Settings.License = LicenseType.Community;
+        return Inventory_Management.Application.Common.PdfMemoryGuard.Render(() =>
+        {
+            var document = new InventoryReportDocument(
+                tenantName,
+                userName,
+                start,
+                end,
+                dashboard,
+                sales,
+                purchases,
+                inventory);
 
-        var document = new InventoryReportDocument(
-            tenantName,
-            userName,
-            start,
-            end,
-            dashboard,
-            sales,
-            purchases,
-            inventory);
-
-        return document.GeneratePdf();
+            return document.GeneratePdf();
+        });
     }
 }

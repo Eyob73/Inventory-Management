@@ -34,11 +34,8 @@ public class GetBottleReportQueryHandler : IRequestHandler<GetBottleReportQuery,
     {
         var response = new BottleReportResponse { ReportType = request.ReportType };
         
-        // Base transaction query
-        var txQuery = _txRepo.Query()
-            .Include(x => x.BottleType)
-            .Include(x => x.Customer)
-            .AsNoTracking();
+        // Base transaction query (projected directly in SQL below to avoid materializing full entity graphs)
+        var txQuery = _txRepo.Query().AsNoTracking();
 
         if (request.StartDate.HasValue)
             txQuery = txQuery.Where(x => x.CreatedAt >= request.StartDate.Value);
@@ -52,62 +49,89 @@ public class GetBottleReportQueryHandler : IRequestHandler<GetBottleReportQuery,
         switch (request.ReportType.ToLower())
         {
             case "movement":
-                var moves = await txQuery.OrderByDescending(x => x.CreatedAt).ToListAsync(cancellationToken);
+                var moves = await txQuery
+                    .OrderByDescending(x => x.CreatedAt)
+                    .Select(x => new
+                    {
+                        x.CreatedAt,
+                        x.TransactionType,
+                        BottleTypeName = x.BottleType != null ? x.BottleType.Name : "",
+                        CustomerName = x.Customer != null ? x.Customer.Name : null,
+                        x.CustomerId,
+                        x.Quantity,
+                        Reference = x.ReferenceType ?? ""
+                    })
+                    .ToListAsync(cancellationToken);
                 response.MovementData = moves.Select(x => new BottleMovementReportDto
                 {
                     Date = x.CreatedAt,
                     TransactionType = x.TransactionType.ToString(),
-                    BottleTypeName = x.BottleType?.Name ?? "",
-                    CustomerName = x.Customer?.Name ?? (x.CustomerId == null && (x.TransactionType == BottleTransactionType.Issued || x.TransactionType == BottleTransactionType.Returned) ? "Walk-in / Anonymous" : ""),
+                    BottleTypeName = x.BottleTypeName,
+                    CustomerName = x.CustomerName ?? (x.CustomerId == null && (x.TransactionType == BottleTransactionType.Issued || x.TransactionType == BottleTransactionType.Returned) ? "Walk-in / Anonymous" : ""),
                     Quantity = x.Quantity,
-                    Reference = x.ReferenceType ?? ""
+                    Reference = x.Reference
                 }).ToList();
                 break;
 
             case "deposit":
-                var deposits = await txQuery.Where(x => x.DepositAmount > 0).OrderByDescending(x => x.CreatedAt).ToListAsync(cancellationToken);
+                var deposits = await txQuery
+                    .Where(x => x.DepositAmount > 0)
+                    .OrderByDescending(x => x.CreatedAt)
+                    .Select(x => new
+                    {
+                        x.CreatedAt,
+                        CustomerName = x.Customer != null ? x.Customer.Name : null,
+                        x.CustomerId,
+                        BottleTypeName = x.BottleType != null ? x.BottleType.Name : "",
+                        x.DepositAmount,
+                        x.TransactionType
+                    })
+                    .ToListAsync(cancellationToken);
                 response.DepositData = deposits.Select(x => new BottleDepositReportDto
                 {
                     Date = x.CreatedAt,
-                    CustomerName = x.Customer?.Name ?? (x.CustomerId == null ? "Walk-in / Anonymous" : ""),
-                    BottleTypeName = x.BottleType?.Name ?? "",
+                    CustomerName = x.CustomerName ?? (x.CustomerId == null ? "Walk-in / Anonymous" : ""),
+                    BottleTypeName = x.BottleTypeName,
                     DepositAmount = x.DepositAmount,
                     TransactionType = x.TransactionType.ToString()
                 }).ToList();
                 break;
 
             case "customer":
-                // Customer Balance doesn't typically filter by date as strictly, but we return current state
-                var balances = await _balRepo.Query()
-                    .Include(x => x.Customer)
-                    .Include(x => x.BottleType)
+                response.CustomerData = await _balRepo.Query()
                     .AsNoTracking()
                     .OrderBy(x => x.Customer != null ? x.Customer.Name : "Walk-in / Anonymous")
+                    .Select(x => new CustomerBottleBalanceReportDto
+                    {
+                        CustomerName = x.Customer != null ? x.Customer.Name : "Walk-in / Anonymous",
+                        BottleTypeName = x.BottleType != null ? x.BottleType.Name : "",
+                        UnreturnedBottles = x.Balance,
+                        TotalDeposit = x.TotalDeposit,
+                        LastUpdatedAt = x.LastUpdatedAt
+                    })
                     .ToListAsync(cancellationToken);
-                    
-                response.CustomerData = balances.Select(x => new CustomerBottleBalanceReportDto
-                {
-                    CustomerName = x.Customer?.Name ?? "Walk-in / Anonymous",
-                    BottleTypeName = x.BottleType?.Name ?? "",
-                    UnreturnedBottles = x.Balance,
-                    TotalDeposit = x.TotalDeposit,
-                    LastUpdatedAt = x.LastUpdatedAt
-                }).ToList();
                 break;
 
             case "loss":
                 var losses = await txQuery
                     .Where(x => x.TransactionType == BottleTransactionType.Damaged || x.TransactionType == BottleTransactionType.Lost)
                     .OrderByDescending(x => x.CreatedAt)
+                    .Select(x => new
+                    {
+                        x.CreatedAt,
+                        BottleTypeName = x.BottleType != null ? x.BottleType.Name : "",
+                        x.TransactionType,
+                        x.Quantity,
+                        Notes = x.Notes ?? ""
+                    })
                     .ToListAsync(cancellationToken);
-                    
                 response.LossData = losses.Select(x => new BottleLossReportDto
                 {
                     Date = x.CreatedAt,
-                    BottleTypeName = x.BottleType?.Name ?? "",
+                    BottleTypeName = x.BottleTypeName,
                     TransactionType = x.TransactionType.ToString(),
                     Quantity = x.Quantity,
-                    Notes = x.Notes ?? ""
+                    Notes = x.Notes
                 }).ToList();
                 break;
         }

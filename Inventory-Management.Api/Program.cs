@@ -25,6 +25,18 @@ if (!string.IsNullOrWhiteSpace(port) && string.IsNullOrWhiteSpace(Environment.Ge
     builder.WebHost.UseUrls($"http://0.0.0.0:{port}");
 }
 
+// Cap request buffering and connection overhead for low-memory (256 MB) hosting plans
+builder.WebHost.ConfigureKestrel(options =>
+{
+    options.Limits.MaxRequestBodySize = 15 * 1024 * 1024; // 15 MB
+    options.Limits.MaxConcurrentConnections = 100;
+});
+builder.Services.Configure<Microsoft.AspNetCore.Http.Features.FormOptions>(options =>
+{
+    options.MemoryBufferThreshold = 64 * 1024; // 64 KB — spill larger uploads to temp disk
+    options.MultipartBodyLengthLimit = 15 * 1024 * 1024; // 15 MB
+});
+
 builder.Services.AddOpenApi();
 builder.Services.AddControllers()
     .AddJsonOptions(options =>
@@ -244,8 +256,9 @@ builder.Services.AddRateLimiter(options =>
 
     options.AddConcurrencyLimiter("ExportLimiter", opt =>
     {
-        opt.PermitLimit = 5;
-        opt.QueueLimit = 10;
+        // Serialize heavy PDF/Excel/CSV exports so concurrent renders cannot OOM a 256 MB container
+        opt.PermitLimit = 1;
+        opt.QueueLimit = 4;
         opt.QueueProcessingOrder = System.Threading.RateLimiting.QueueProcessingOrder.OldestFirst;
     });
 });
@@ -257,9 +270,15 @@ using (var scope = app.Services.CreateScope())
     var dbContext = scope.ServiceProvider.GetRequiredService<AppDbContext>();
     var userManager = scope.ServiceProvider.GetRequiredService<UserManager<AppUser>>();
     var roleManager = scope.ServiceProvider.GetRequiredService<RoleManager<IdentityRole>>();
-    var seedDemoData = builder.Configuration.GetValue<bool?>("Database:SeedDemoData") ?? true;
+    // Avoid loading Bogus and seeding demo rows in production unless explicitly opted in
+    var seedDemoData = builder.Configuration.GetValue<bool?>("Database:SeedDemoData")
+        ?? builder.Environment.IsDevelopment();
     await DatabaseSeeder.SeedAsync(dbContext, userManager, roleManager, seedDemoData);
 }
+
+// Release one-time startup migration/seeding buffers before handling live traffic
+System.Runtime.GCSettings.LargeObjectHeapCompactionMode = System.Runtime.GCLargeObjectHeapCompactionMode.CompactOnce;
+GC.Collect(2, GCCollectionMode.Aggressive, blocking: true, compacting: true);
 
 var forwardedHeadersOptions = new ForwardedHeadersOptions
 {

@@ -10,7 +10,7 @@ public class BackgroundTaskQueue : IBackgroundTaskQueue
 {
     private readonly Channel<(Guid? TenantId, Func<IServiceProvider, CancellationToken, ValueTask> WorkItem)> _queue;
 
-    public BackgroundTaskQueue(int capacity = 1000)
+    public BackgroundTaskQueue(int capacity = 100)
     {
         var options = new BoundedChannelOptions(capacity)
         {

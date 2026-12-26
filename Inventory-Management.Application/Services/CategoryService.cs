@@ -58,12 +58,12 @@ public class CategoryService : ICategoryService
     public async Task<IEnumerable<CategoryDto>> GetAllAsync()
     {
         var categories = await _categoryRepository.GetAllAsync();
-        var products = await _productRepository.GetAllAsync();
-
-        var productCountMap = products
+        var productCountMap = await _productRepository.Query()
+            .AsNoTracking()
             .Where(p => !p.IsDeleted)
             .GroupBy(p => p.CategoryId)
-            .ToDictionary(g => g.Key, g => g.Count());
+            .Select(g => new { CategoryId = g.Key, Count = g.Count() })
+            .ToDictionaryAsync(x => x.CategoryId, x => x.Count);
 
         return categories.Select(c => MapToDto(c, productCountMap.GetValueOrDefault(c.Id, 0)));
     }
@@ -75,10 +75,11 @@ public class CategoryService : ICategoryService
             throw new ArgumentException("Category name is required.");
         }
 
-        var allCategories = await _categoryRepository.GetAllAsync();
-        if (allCategories.Any(c => c.Name.Equals(dto.Name.Trim(), StringComparison.OrdinalIgnoreCase)))
+        var trimmedName = dto.Name.Trim();
+        var lowerName = trimmedName.ToLower();
+        if (await _categoryRepository.Query().AsNoTracking().AnyAsync(c => c.Name.ToLower() == lowerName))
         {
-            throw new InvalidOperationException($"A category with the name '{dto.Name.Trim()}' already exists.");
+            throw new InvalidOperationException($"A category with the name '{trimmedName}' already exists.");
         }
 
         var category = new Category
@@ -113,10 +114,11 @@ public class CategoryService : ICategoryService
         var category = await _categoryRepository.GetByIdAsync(dto.Id)
             ?? throw new KeyNotFoundException($"Category with ID {dto.Id} not found.");
 
-        var allCategories = await _categoryRepository.GetAllAsync();
-        if (allCategories.Any(c => c.Id != dto.Id && c.Name.Equals(dto.Name.Trim(), StringComparison.OrdinalIgnoreCase)))
+        var trimmedName = dto.Name.Trim();
+        var lowerName = trimmedName.ToLower();
+        if (await _categoryRepository.Query().AsNoTracking().AnyAsync(c => c.Id != dto.Id && c.Name.ToLower() == lowerName))
         {
-            throw new InvalidOperationException($"Another category with the name '{dto.Name.Trim()}' already exists.");
+            throw new InvalidOperationException($"Another category with the name '{trimmedName}' already exists.");
         }
 
         category.Name = dto.Name.Trim();
@@ -133,8 +135,9 @@ public class CategoryService : ICategoryService
             throw new InvalidOperationException($"Another category with the name '{category.Name}' already exists.");
         }
 
-        var products = await _productRepository.GetAllAsync();
-        int count = products.Count(p => p.CategoryId == dto.Id && !p.IsDeleted);
+        int count = await _productRepository.Query()
+            .AsNoTracking()
+            .CountAsync(p => p.CategoryId == dto.Id && !p.IsDeleted);
 
         return MapToDto(category, count);
     }
@@ -144,8 +147,9 @@ public class CategoryService : ICategoryService
         var category = await _categoryRepository.GetByIdAsync(id)
             ?? throw new KeyNotFoundException($"Category with ID {id} not found.");
 
-        var products = await _productRepository.GetAllAsync();
-        var hasProducts = products.Any(p => p.CategoryId == id && !p.IsDeleted);
+        var hasProducts = await _productRepository.Query()
+            .AsNoTracking()
+            .AnyAsync(p => p.CategoryId == id && !p.IsDeleted);
 
         if (hasProducts)
         {

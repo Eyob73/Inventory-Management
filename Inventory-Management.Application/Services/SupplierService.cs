@@ -96,16 +96,17 @@ public class SupplierService : ISupplierService
     public async Task<IEnumerable<SupplierDto>> GetAllAsync()
     {
         var suppliers = await _supplierRepository.GetAllAsync();
-        var purchases = await _purchaseRepository.Query()
+        var purchaseStats = await _purchaseRepository.Query()
             .AsNoTracking()
-            .Where(p => p.Status == PurchaseStatus.Completed)
-            .Select(p => new { p.SupplierId, p.TotalAmount })
-            .ToListAsync();
+            .Where(p => p.SupplierId != null && p.Status == PurchaseStatus.Completed)
+            .GroupBy(p => p.SupplierId!.Value)
+            .Select(g => new { SupplierId = g.Key, Count = g.Count(), Total = g.Sum(p => p.TotalAmount) })
+            .ToDictionaryAsync(x => x.SupplierId);
 
         return suppliers.Select(s =>
         {
-            var sPurchases = purchases.Where(p => p.SupplierId == s.Id).ToList();
-            return MapToDto(s, sPurchases.Count, sPurchases.Sum(p => p.TotalAmount));
+            purchaseStats.TryGetValue(s.Id, out var stats);
+            return MapToDto(s, stats?.Count ?? 0, stats?.Total ?? 0m);
         });
     }
 
@@ -113,8 +114,7 @@ public class SupplierService : ISupplierService
     {
         Validate(dto.Name, dto.PhoneNumber, dto.Email);
 
-        var existing = await _supplierRepository.GetAllAsync();
-        EnsureUnique(existing, dto.PhoneNumber, dto.Email, null);
+        await EnsureUniqueAsync(dto.PhoneNumber, dto.Email, null);
 
         var supplier = new Supplier
         {
@@ -147,8 +147,7 @@ public class SupplierService : ISupplierService
         var supplier = await _supplierRepository.GetByIdAsync(dto.Id)
             ?? throw new KeyNotFoundException($"Supplier with ID {dto.Id} not found.");
 
-        var existing = await _supplierRepository.GetAllAsync();
-        EnsureUnique(existing, dto.PhoneNumber, dto.Email, dto.Id);
+        await EnsureUniqueAsync(dto.PhoneNumber, dto.Email, dto.Id);
 
         supplier.Name = dto.Name.Trim();
         supplier.ContactName = dto.ContactName?.Trim() ?? string.Empty;
@@ -201,23 +200,26 @@ public class SupplierService : ISupplierService
             throw new ArgumentException("Enter a valid email address.");
     }
 
-    private static void EnsureUnique(IEnumerable<Supplier> existing, string phone, string? email, Guid? excludeId)
+    private async Task EnsureUniqueAsync(string phone, string? email, Guid? excludeId)
     {
         var trimmedPhone = phone.Trim();
-        if (existing.Any(s => s.Id != excludeId && s.PhoneNumber.Trim().Equals(trimmedPhone, StringComparison.OrdinalIgnoreCase)))
+        var lowerPhone = trimmedPhone.ToLower();
+        var phoneExists = await _supplierRepository.Query()
+            .AsNoTracking()
+            .AnyAsync(s => s.Id != excludeId && s.PhoneNumber.Trim().ToLower() == lowerPhone);
+        if (phoneExists)
             throw new ArgumentException($"A supplier with phone number '{trimmedPhone}' already exists.");
 
         if (string.IsNullOrWhiteSpace(email))
             return;
 
         var trimmedEmail = email.Trim();
-        if (existing.Any(s =>
-                s.Id != excludeId
-                && !string.IsNullOrEmpty(s.Email)
-                && s.Email.Trim().Equals(trimmedEmail, StringComparison.OrdinalIgnoreCase)))
-        {
+        var lowerEmail = trimmedEmail.ToLower();
+        var emailExists = await _supplierRepository.Query()
+            .AsNoTracking()
+            .AnyAsync(s => s.Id != excludeId && s.Email != null && s.Email.Trim().ToLower() == lowerEmail);
+        if (emailExists)
             throw new ArgumentException($"A supplier with email address '{trimmedEmail}' already exists.");
-        }
     }
 
     private static bool IsValidEmail(string email)

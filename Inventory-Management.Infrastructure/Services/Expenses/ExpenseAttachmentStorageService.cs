@@ -21,10 +21,12 @@ public class ExpenseAttachmentStorageService : IExpenseAttachmentStorageService
         [".pdf"] = "application/pdf"
     };
 
+    private static readonly object ClientLock = new();
+    private static (string Url, string Key, Supabase.Client Client)? _sharedClient;
+
     private readonly IConfiguration _config;
     private readonly string _localRoot;
     private readonly string _supabaseBucket;
-    private Supabase.Client? _supabaseClient;
 
     public ExpenseAttachmentStorageService(IConfiguration config, IHostEnvironment environment)
     {
@@ -42,13 +44,24 @@ public class ExpenseAttachmentStorageService : IExpenseAttachmentStorageService
 
     private Supabase.Client GetSupabaseClient()
     {
-        if (_supabaseClient != null) return _supabaseClient;
         var url = _config["Supabase:Url"] ?? Environment.GetEnvironmentVariable("SUPABASE_URL");
         var key = _config["Supabase:Key"] ?? Environment.GetEnvironmentVariable("SUPABASE_KEY");
         if (string.IsNullOrWhiteSpace(url) || string.IsNullOrWhiteSpace(key))
             throw new InvalidOperationException("Supabase credentials are not configured.");
-        _supabaseClient = new Supabase.Client(url, key, new Supabase.SupabaseOptions { AutoConnectRealtime = false });
-        return _supabaseClient;
+
+        lock (ClientLock)
+        {
+            if (_sharedClient is { } cached
+                && string.Equals(cached.Url, url, StringComparison.Ordinal)
+                && string.Equals(cached.Key, key, StringComparison.Ordinal))
+            {
+                return cached.Client;
+            }
+
+            var client = new Supabase.Client(url, key, new Supabase.SupabaseOptions { AutoConnectRealtime = false });
+            _sharedClient = (url, key, client);
+            return client;
+        }
     }
 
     private static string SanitizeSegment(string ownerUserId)
@@ -84,16 +97,20 @@ public class ExpenseAttachmentStorageService : IExpenseAttachmentStorageService
         var generatedFileName = $"{Guid.NewGuid():N}{ext}";
         var userSegment = SanitizeSegment(ownerUserId);
 
-        await using var source = file.OpenReadStream();
-        using var ms = new MemoryStream();
-        await source.CopyToAsync(ms, cancellationToken);
-        var bytes = ms.ToArray();
+        var useSupabase = HasSupabaseConfig() && !string.Equals(_config["Expenses:StorageProvider"], "local", StringComparison.OrdinalIgnoreCase);
 
-        if (!MatchesFileSignature(ext, bytes))
-            throw new ArgumentException("Attachment content does not match its file extension.");
-
-        if (HasSupabaseConfig() && !string.Equals(_config["Expenses:StorageProvider"], "local", StringComparison.OrdinalIgnoreCase))
+        if (useSupabase)
         {
+            // Single exact-size buffer avoids MemoryStream growth + ToArray() double allocation
+            var bytes = new byte[file.Length];
+            await using (var source = file.OpenReadStream())
+            {
+                await source.ReadExactlyAsync(bytes, cancellationToken);
+            }
+
+            if (!MatchesFileSignature(ext, bytes))
+                throw new ArgumentException("Attachment content does not match its file extension.");
+
             var objectKey = $"expenses/{tenantId:N}/{userSegment}/{generatedFileName}";
             var client = GetSupabaseClient();
             await client.Storage.From(_supabaseBucket).Upload(bytes, objectKey, new Supabase.Storage.FileOptions
@@ -110,7 +127,17 @@ public class ExpenseAttachmentStorageService : IExpenseAttachmentStorageService
                 objectKey);
         }
 
-        // Secure local private storage outside wwwroot, scoped by BOTH tenantId and ownerUserId
+        // Secure local private storage outside wwwroot, scoped by BOTH tenantId and ownerUserId.
+        // Validate magic bytes from a tiny 12-byte header and stream straight to disk (near-zero RAM).
+        var header = new byte[Math.Min(12, file.Length)];
+        await using (var headerStream = file.OpenReadStream())
+        {
+            await headerStream.ReadExactlyAsync(header, cancellationToken);
+        }
+
+        if (!MatchesFileSignature(ext, header))
+            throw new ArgumentException("Attachment content does not match its file extension.");
+
         var ownerFolder = Path.GetFullPath(Path.Combine(_localRoot, tenantId.ToString("N"), userSegment));
         var tenantFolder = Path.GetFullPath(Path.Combine(_localRoot, tenantId.ToString("N")));
         if (!ownerFolder.StartsWith(tenantFolder, StringComparison.OrdinalIgnoreCase))
@@ -121,14 +148,19 @@ public class ExpenseAttachmentStorageService : IExpenseAttachmentStorageService
         if (!fullPath.StartsWith(ownerFolder, StringComparison.OrdinalIgnoreCase))
             throw new UnauthorizedAccessException("Invalid attachment storage path.");
 
-        await File.WriteAllBytesAsync(fullPath, bytes, cancellationToken);
+        await using (var source = file.OpenReadStream())
+        await using (var dest = new FileStream(fullPath, FileMode.Create, FileAccess.Write, FileShare.None, 81920, useAsync: true))
+        {
+            await source.CopyToAsync(dest, cancellationToken);
+        }
+
         var relativePath = $"{tenantId:N}/{userSegment}/{generatedFileName}";
 
         return new StoredExpenseFile(
             generatedFileName,
             safeOriginalName,
             canonicalContentType,
-            bytes.LongLength,
+            file.Length,
             "local",
             relativePath);
     }

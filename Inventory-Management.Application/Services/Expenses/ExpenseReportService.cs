@@ -362,8 +362,6 @@ public class ExpenseReportService : IExpenseReportService
 
     private static byte[] BuildPdf(ExpenseReportDto report, string generatedBy)
     {
-        QuestPDF.Settings.License = LicenseType.Community;
-
         var doc = Document.Create(container =>
         {
             container.Page(page =>
@@ -472,7 +470,7 @@ public class ExpenseReportService : IExpenseReportService
             });
         });
 
-        return doc.GeneratePdf();
+        return PdfMemoryGuard.Render(() => doc.GeneratePdf());
     }
 
     private Guid RequireTenantId()
