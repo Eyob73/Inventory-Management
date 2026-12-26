@@ -61,7 +61,10 @@ public class ProcessSaleBottlesCommandHandler : IRequestHandler<ProcessSaleBottl
         }
 
         var productIds = request.Items.Select(x => x.ProductId).Distinct().ToList();
-        var products = await _prodRepo.Query().Where(x => productIds.Contains(x.Id)).ToListAsync(cancellationToken);
+        var products = await _prodRepo.Query()
+            .Include(x => x.BottleType)
+            .Where(x => productIds.Contains(x.Id))
+            .ToListAsync(cancellationToken);
 
         var exchangedCount = 0;
         var issuedCount = 0;
@@ -87,7 +90,9 @@ public class ProcessSaleBottlesCommandHandler : IRequestHandler<ProcessSaleBottl
                 remainingAdditional = 0m;
             }
 
-            var effectiveUnitDeposit = product.BottleDepositAmount > 0 ? product.BottleDepositAmount : item.BottleDepositAmount;
+            var effectiveUnitDeposit = product.BottleType != null && !product.BottleType.IsDeleted
+                ? Math.Round(Math.Max(0m, product.BottleType.DepositAmount), 2)
+                : Math.Round(Math.Max(0m, product.BottleDepositAmount), 2);
 
             var res = await _bottleSyncService.ApplySaleItemOutAsync(
                 _currentTenant.TenantId,

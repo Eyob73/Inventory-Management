@@ -98,15 +98,16 @@ public class UpdateProductCommandHandler : IRequestHandler<UpdateProductCommand,
                 ?? throw new ArgumentException($"Supplier with ID '{dto.SupplierId}' was not found.");
         }
 
-        decimal depositAmount = 0;
         if (dto.IsReturnable)
         {
             if (!dto.BottleTypeId.HasValue)
                 throw new ArgumentException("Bottle type is required for returnable products.");
 
-            var bt = await _bottleTypeRepository.GetByIdAsync(dto.BottleTypeId.Value)
-                ?? throw new ArgumentException($"Bottle type with ID '{dto.BottleTypeId}' was not found.");
-            depositAmount = bt.DepositAmount;
+            var exists = await _bottleTypeRepository.Query()
+                .AsNoTracking()
+                .AnyAsync(b => b.Id == dto.BottleTypeId.Value, cancellationToken);
+            if (!exists)
+                throw new ArgumentException($"Bottle type with ID '{dto.BottleTypeId}' was not found.");
         }
 
         if (dto.Price < 0 || dto.Cost < 0)
@@ -144,6 +145,22 @@ public class UpdateProductCommandHandler : IRequestHandler<UpdateProductCommand,
             product.IsActive = dto.IsActive;
             product.CategoryId = dto.CategoryId;
             product.SupplierId = dto.SupplierId;
+            decimal depositAmount = 0m;
+            if (dto.IsReturnable && dto.BottleTypeId.HasValue)
+            {
+                await _unitOfWork.AcquireBottleTypeLockAsync(
+                    _currentTenant?.TenantId ?? product.TenantId,
+                    dto.BottleTypeId.Value,
+                    cancellationToken);
+                var currentBottleDeposit = await _bottleTypeRepository.Query()
+                    .AsNoTracking()
+                    .Where(b => b.Id == dto.BottleTypeId.Value)
+                    .Select(b => (decimal?)b.DepositAmount)
+                    .FirstOrDefaultAsync(cancellationToken)
+                    ?? throw new ArgumentException($"Bottle type with ID '{dto.BottleTypeId}' was not found.");
+                depositAmount = Math.Round(currentBottleDeposit, 2);
+            }
+
             product.IsReturnable = dto.IsReturnable;
             product.BottleTypeId = dto.IsReturnable ? dto.BottleTypeId : null;
             product.BottleDepositAmount = depositAmount;
@@ -207,6 +224,7 @@ public class UpdateProductCommandHandler : IRequestHandler<UpdateProductCommand,
 
         var loaded = await _productRepository.Query()
             .AsNoTracking()
+            .Include(p => p.BottleType)
             .Include(p => p.Variants.Where(v => !v.IsDeleted))
                 .ThenInclude(v => v.VariantAttributeValues.Where(l => !l.IsDeleted))
                     .ThenInclude(l => l.VariantAttributeValue!)

@@ -157,6 +157,12 @@ public static class ProductDtoMapper
             ? mappedVariants.FirstOrDefault(v => v.Id == matchedVariantId.Value)
             : null;
 
+        var effectiveBottleDeposit = product.IsReturnable
+            ? (product.BottleType != null && !product.BottleType.IsDeleted
+                ? Math.Round(product.BottleType.DepositAmount, 2)
+                : product.BottleDepositAmount)
+            : 0m;
+
         return new ProductDto
         {
             Id = product.Id,
@@ -180,7 +186,7 @@ public static class ProductDtoMapper
             UpdatedAt = product.UpdatedAt,
             IsReturnable = product.IsReturnable,
             BottleTypeId = product.BottleTypeId,
-            BottleDepositAmount = product.BottleDepositAmount,
+            BottleDepositAmount = effectiveBottleDeposit,
             VariantCount = mappedVariants.Count,
             ActiveVariantCount = activeVariants.Count,
             TotalVariantStock = totalVariantStock,

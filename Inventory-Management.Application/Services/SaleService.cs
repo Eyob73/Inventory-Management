@@ -28,6 +28,7 @@ public class SaleService : ISaleService
     private readonly IGenericRepository<StockBatchAllocation>? _stockBatchAllocationRepository;
     private readonly IGenericRepository<InventoryTransaction>? _transactionRepository;
     private readonly IBottleInventorySyncService? _bottleSyncService;
+    private readonly IGenericRepository<BottleType>? _bottleTypeRepository;
 
     public SaleService(
         ISaleRepository saleRepository,
@@ -44,7 +45,8 @@ public class SaleService : ISaleService
         IGenericRepository<StockBatch>? stockBatchRepository = null,
         IGenericRepository<StockBatchAllocation>? stockBatchAllocationRepository = null,
         IGenericRepository<InventoryTransaction>? transactionRepository = null,
-        IBottleInventorySyncService? bottleSyncService = null)
+        IBottleInventorySyncService? bottleSyncService = null,
+        IGenericRepository<BottleType>? bottleTypeRepository = null)
     {
         _saleRepository = saleRepository;
         _productRepository = productRepository;
@@ -61,6 +63,7 @@ public class SaleService : ISaleService
         _stockBatchAllocationRepository = stockBatchAllocationRepository;
         _transactionRepository = transactionRepository;
         _bottleSyncService = bottleSyncService;
+        _bottleTypeRepository = bottleTypeRepository;
     }
 
     public Task<SaleDto> CreateSaleAsync(CreateSaleDto dto, string? userId, string? cashierName)
@@ -186,6 +189,47 @@ public class SaleService : ISaleService
             var bottleEnabled = _bottleSyncService == null
                 || await _bottleSyncService.IsEnabledForTenantAsync(tenantId);
 
+            // Resolve authoritative bottle deposit amounts from BottleType in deterministic lock order
+            var bottleDepositsByType = new Dictionary<Guid, decimal>();
+            if (bottleEnabled && _bottleTypeRepository != null)
+            {
+                var bottleTypeIds = productsDict.Values
+                    .Where(p => p.IsReturnable && p.BottleTypeId.HasValue)
+                    .Select(p => p.BottleTypeId!.Value)
+                    .Distinct()
+                    .OrderBy(id => id)
+                    .ToList();
+
+                foreach (var btId in bottleTypeIds)
+                {
+                    await _unitOfWork.AcquireBottleTypeLockAsync(tenantId, btId);
+                    var authoritativeDeposit = await _bottleTypeRepository.Query()
+                        .AsNoTracking()
+                        .Where(b => b.Id == btId && !b.IsDeleted)
+                        .Select(b => (decimal?)b.DepositAmount)
+                        .FirstOrDefaultAsync();
+                    if (authoritativeDeposit.HasValue)
+                    {
+                        bottleDepositsByType[btId] = Math.Round(Math.Max(0m, authoritativeDeposit.Value), 2);
+                    }
+                }
+            }
+
+            decimal ResolveItemBottleDeposit(Product prod, decimal clientDeposit)
+            {
+                if (!bottleEnabled)
+                    return 0m;
+
+                if (prod.IsReturnable && prod.BottleTypeId.HasValue)
+                {
+                    if (bottleDepositsByType.TryGetValue(prod.BottleTypeId.Value, out var authoritative))
+                        return authoritative;
+                    return Math.Round(Math.Max(0m, prod.BottleDepositAmount), 2);
+                }
+
+                return Math.Max(0m, clientDeposit);
+            }
+
             var sale = new Sale
             {
                 Id = Guid.NewGuid(),
@@ -300,9 +344,7 @@ public class SaleService : ISaleService
                     TotalCost = snapshotTotalCost,
                     ReturnedTotalCost = 0m,
                     IsBottleExchange = bottleEnabled && itemDto.IsBottleExchange,
-                    BottleDepositAmount = bottleEnabled
-                        ? (product.IsReturnable && product.BottleDepositAmount > 0 ? product.BottleDepositAmount : Math.Max(0m, itemDto.BottleDepositAmount))
-                        : 0m
+                    BottleDepositAmount = ResolveItemBottleDeposit(product, itemDto.BottleDepositAmount)
                 });
             }
 
@@ -387,7 +429,7 @@ public class SaleService : ISaleService
                     ProductId = x.ProductId,
                     Quantity = x.Quantity,
                     IsBottleExchange = x.IsBottleExchange,
-                    BottleDepositAmount = x.BottleDepositAmount
+                    BottleDepositAmount = ResolveItemBottleDeposit(productsDict[x.ProductId], x.BottleDepositAmount)
                 }).ToList()
             };
                 await _mediator.Send(bottleCmd);

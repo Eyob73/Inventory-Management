@@ -118,15 +118,17 @@ public class CreateProductCommandHandler : IRequestHandler<CreateProductCommand,
                 ?? throw new ArgumentException($"Supplier with ID '{dto.SupplierId}' was not found.");
         }
 
-        decimal depositAmount = 0;
+        var effectiveTenantId = _currentTenant?.TenantId;
         if (dto.IsReturnable)
         {
             if (!dto.BottleTypeId.HasValue)
                 throw new ArgumentException("Bottle type is required for returnable products.");
 
-            var bt = await _bottleTypeRepository.GetByIdAsync(dto.BottleTypeId.Value)
-                ?? throw new ArgumentException($"Bottle type with ID '{dto.BottleTypeId}' was not found.");
-            depositAmount = bt.DepositAmount;
+            var exists = await _bottleTypeRepository.Query()
+                .AsNoTracking()
+                .AnyAsync(b => b.Id == dto.BottleTypeId.Value, cancellationToken);
+            if (!exists)
+                throw new ArgumentException($"Bottle type with ID '{dto.BottleTypeId}' was not found.");
         }
 
         if (dto.Price < 0 || dto.Cost < 0)
@@ -167,7 +169,7 @@ public class CreateProductCommandHandler : IRequestHandler<CreateProductCommand,
             SupplierId = dto.SupplierId,
             IsReturnable = dto.IsReturnable,
             BottleTypeId = dto.IsReturnable ? dto.BottleTypeId : null,
-            BottleDepositAmount = depositAmount,
+            BottleDepositAmount = 0m,
             CreatedAt = now,
             UpdatedAt = now
         };
@@ -176,6 +178,23 @@ public class CreateProductCommandHandler : IRequestHandler<CreateProductCommand,
 
         await _unitOfWork.ExecuteInTransactionAsync(async () =>
         {
+            // Lock and re-read BottleType inside the transaction so concurrent deposit updates cannot be lost
+            if (dto.IsReturnable && dto.BottleTypeId.HasValue)
+            {
+                await _unitOfWork.AcquireBottleTypeLockAsync(effectiveTenantId, dto.BottleTypeId.Value, cancellationToken);
+                var currentBottleDeposit = await _bottleTypeRepository.Query()
+                    .AsNoTracking()
+                    .Where(b => b.Id == dto.BottleTypeId.Value)
+                    .Select(b => (decimal?)b.DepositAmount)
+                    .FirstOrDefaultAsync(cancellationToken)
+                    ?? throw new ArgumentException($"Bottle type with ID '{dto.BottleTypeId}' was not found.");
+                product.BottleDepositAmount = Math.Round(currentBottleDeposit, 2);
+            }
+            else
+            {
+                product.BottleDepositAmount = 0m;
+            }
+
             await _productRepository.AddAsync(product);
 
             if (!hasVariants && openingStock > 0)
@@ -276,6 +295,7 @@ public class CreateProductCommandHandler : IRequestHandler<CreateProductCommand,
 
         var loaded = await _productRepository.Query()
             .AsNoTracking()
+            .Include(p => p.BottleType)
             .Include(p => p.Variants.Where(v => !v.IsDeleted))
                 .ThenInclude(v => v.VariantAttributeValues.Where(l => !l.IsDeleted))
                     .ThenInclude(l => l.VariantAttributeValue!)
