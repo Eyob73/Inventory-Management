@@ -24,6 +24,8 @@ public class PaymentVerificationService : IPaymentVerificationService
     private readonly INotificationService? _notificationService;
     private readonly IBackgroundTaskQueue? _taskQueue;
     private readonly ICurrentTenant? _currentTenant;
+    private readonly IGenericRepository<BottleType>? _bottleTypeRepository;
+    private readonly IBottleInventorySyncService? _bottleSyncService;
 
     public PaymentVerificationService(
         IGenericRepository<PaymentVerification> verificationRepository,
@@ -36,7 +38,9 @@ public class PaymentVerificationService : IPaymentVerificationService
         INotificationService? notificationService = null,
         IBackgroundTaskQueue? taskQueue = null,
         ICurrentTenant? currentTenant = null,
-        IGenericRepository<ProductVariant>? variantRepository = null)
+        IGenericRepository<ProductVariant>? variantRepository = null,
+        IGenericRepository<BottleType>? bottleTypeRepository = null,
+        IBottleInventorySyncService? bottleSyncService = null)
     {
         _verificationRepository = verificationRepository;
         _destinationRepository = destinationRepository;
@@ -49,6 +53,8 @@ public class PaymentVerificationService : IPaymentVerificationService
         _taskQueue = taskQueue;
         _currentTenant = currentTenant;
         _variantRepository = variantRepository;
+        _bottleTypeRepository = bottleTypeRepository;
+        _bottleSyncService = bottleSyncService;
     }
 
     public async Task<VerifyPaymentResponseDto> VerifyCustomerPaymentAsync(
@@ -114,8 +120,12 @@ public class PaymentVerificationService : IPaymentVerificationService
             if (dto.Cart.Items == null || dto.Cart.Items.Count == 0)
                 throw new InvalidOperationException("Checkout cart cannot be empty.");
 
-            // Authoritative backend recalculation of cart total from DB product prices
+            // Authoritative backend recalculation of cart total from DB product prices and bottle deposits
+            var bottleEnabled = _bottleSyncService == null
+                || await _bottleSyncService.IsEnabledForTenantAsync(_currentTenant?.TenantId, cancellationToken);
+            var bottleDepositCache = new Dictionary<Guid, decimal>();
             decimal subtotal = 0m;
+            decimal bottleDeposits = 0m;
             foreach (var item in dto.Cart.Items)
             {
                 if (item.Quantity <= 0)
@@ -134,12 +144,44 @@ public class PaymentVerificationService : IPaymentVerificationService
                 }
 
                 subtotal += item.Quantity * unitPrice;
+
+                if (bottleEnabled && !item.IsBottleExchange)
+                {
+                    decimal unitDeposit;
+                    if (product.IsReturnable && product.BottleTypeId.HasValue)
+                    {
+                        if (!bottleDepositCache.TryGetValue(product.BottleTypeId.Value, out unitDeposit))
+                        {
+                            if (_bottleTypeRepository != null)
+                            {
+                                var authoritativeDeposit = await _bottleTypeRepository.Query()
+                                    .AsNoTracking()
+                                    .Where(b => b.Id == product.BottleTypeId.Value && !b.IsDeleted)
+                                    .Select(b => (decimal?)b.DepositAmount)
+                                    .FirstOrDefaultAsync(cancellationToken);
+                                unitDeposit = authoritativeDeposit.HasValue
+                                    ? Math.Round(Math.Max(0m, authoritativeDeposit.Value), 2)
+                                    : Math.Round(Math.Max(0m, product.BottleDepositAmount), 2);
+                            }
+                            else
+                            {
+                                unitDeposit = Math.Round(Math.Max(0m, product.BottleDepositAmount), 2);
+                            }
+                            bottleDepositCache[product.BottleTypeId.Value] = unitDeposit;
+                        }
+                    }
+                    else
+                    {
+                        unitDeposit = Math.Max(0m, item.BottleDepositAmount);
+                    }
+
+                    bottleDeposits += unitDeposit * item.Quantity;
+                }
             }
 
             decimal discount = Math.Max(0m, dto.Cart.DiscountAmount);
             decimal tax = Math.Max(0m, dto.Cart.TaxAmount);
-            decimal additionalDeposit = Math.Max(0m, dto.Cart.AdditionalBottleDeposit);
-            decimal bottleDeposits = dto.Cart.Items.Where(i => !i.IsBottleExchange).Sum(i => i.BottleDepositAmount * i.Quantity);
+            decimal additionalDeposit = bottleEnabled ? Math.Max(0m, dto.Cart.AdditionalBottleDeposit) : 0m;
             expectedAmount = Math.Max(0m, subtotal - discount + tax + bottleDeposits + additionalDeposit);
 
             if (expectedAmount <= 0)

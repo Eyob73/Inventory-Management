@@ -39,6 +39,7 @@ public class GetProductByIdQueryHandler : IRequestHandler<GetProductByIdQuery, P
     {
         var p = await _productRepository.Query()
             .AsNoTracking()
+            .Include(x => x.BottleType)
             .Include(x => x.Variants.Where(v => !v.IsDeleted))
                 .ThenInclude(v => v.VariantAttributeValues.Where(l => !l.IsDeleted))
                     .ThenInclude(l => l.VariantAttributeValue!)

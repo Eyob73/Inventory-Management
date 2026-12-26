@@ -45,6 +45,7 @@ public class GetProductByBarcodeQueryHandler : IRequestHandler<GetProductByBarco
         Guid? matchedVariantId = null;
         var product = await _repository.Query()
             .AsNoTracking()
+            .Include(p => p.BottleType)
             .Include(p => p.Variants.Where(v => !v.IsDeleted))
                 .ThenInclude(v => v.VariantAttributeValues.Where(l => !l.IsDeleted))
                     .ThenInclude(l => l.VariantAttributeValue!)
@@ -62,6 +63,7 @@ public class GetProductByBarcodeQueryHandler : IRequestHandler<GetProductByBarco
                 matchedVariantId = variant.Id;
                 product = await _repository.Query()
                     .AsNoTracking()
+                    .Include(p => p.BottleType)
                     .Include(p => p.Variants.Where(v => !v.IsDeleted))
                         .ThenInclude(v => v.VariantAttributeValues.Where(l => !l.IsDeleted))
                             .ThenInclude(l => l.VariantAttributeValue!)

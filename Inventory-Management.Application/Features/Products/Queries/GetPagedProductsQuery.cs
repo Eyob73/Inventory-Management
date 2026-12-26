@@ -59,6 +59,7 @@ public class GetPagedProductsQueryHandler : IRequestHandler<GetPagedProductsQuer
 
         IQueryable<Product> baseQuery = _productRepository.Query()
             .AsNoTracking()
+            .Include(p => p.BottleType)
             .Include(p => p.Variants.Where(v => !v.IsDeleted))
                 .ThenInclude(v => v.VariantAttributeValues.Where(l => !l.IsDeleted))
                     .ThenInclude(l => l.VariantAttributeValue!)
