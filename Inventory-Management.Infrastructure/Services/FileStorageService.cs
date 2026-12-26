@@ -6,8 +6,10 @@ namespace Inventory_Management.Infrastructure.Services;
 
 public class FileStorageService : IFileStorageService
 {
+    private static readonly object ClientLock = new();
+    private static (string Url, string Key, Supabase.Client Client)? _sharedClient;
+
     private readonly IConfiguration _config;
-    private Supabase.Client? _supabaseClient;
     private readonly string _bucketName;
     private readonly string[] _allowedExtensions = { ".jpg", ".jpeg", ".png", ".webp" };
     private const long MaxFileSize = 5 * 1024 * 1024; // 5 MB
@@ -20,8 +22,6 @@ public class FileStorageService : IFileStorageService
 
     private Supabase.Client GetClient()
     {
-        if (_supabaseClient != null) return _supabaseClient;
-
         var url = _config["Supabase:Url"] ?? Environment.GetEnvironmentVariable("SUPABASE_URL");
         var key = _config["Supabase:Key"] ?? Environment.GetEnvironmentVariable("SUPABASE_KEY");
 
@@ -30,9 +30,20 @@ public class FileStorageService : IFileStorageService
             throw new InvalidOperationException("Supabase credentials are not configured. Please set SUPABASE_URL and SUPABASE_KEY.");
         }
 
-        var options = new Supabase.SupabaseOptions { AutoConnectRealtime = false };
-        _supabaseClient = new Supabase.Client(url, key, options);
-        return _supabaseClient;
+        lock (ClientLock)
+        {
+            if (_sharedClient is { } cached
+                && string.Equals(cached.Url, url, StringComparison.Ordinal)
+                && string.Equals(cached.Key, key, StringComparison.Ordinal))
+            {
+                return cached.Client;
+            }
+
+            var options = new Supabase.SupabaseOptions { AutoConnectRealtime = false };
+            var client = new Supabase.Client(url, key, options);
+            _sharedClient = (url, key, client);
+            return client;
+        }
     }
 
     public async Task<string> SaveProductImageAsync(IFormFile image, string? oldImageUrl = null)
@@ -54,10 +65,11 @@ public class FileStorageService : IFileStorageService
 
         var fileName = $"{Guid.NewGuid()}{ext}";
         
-        using var stream = image.OpenReadStream();
-        using var memoryStream = new MemoryStream();
-        await stream.CopyToAsync(memoryStream);
-        var bytes = memoryStream.ToArray();
+        var bytes = new byte[image.Length];
+        await using (var stream = image.OpenReadStream())
+        {
+            await stream.ReadExactlyAsync(bytes);
+        }
 
         var client = GetClient();
         await client.Storage.From(_bucketName).Upload(bytes, fileName, new Supabase.Storage.FileOptions { ContentType = image.ContentType });

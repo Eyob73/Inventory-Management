@@ -33,8 +33,6 @@ public static class PdfReportGenerator
         string[] headers,
         List<string[]> rows)
     {
-        QuestPDF.Settings.License = LicenseType.Community;
-
         var tenantName = GetMetaValue(
             meta,
             "Tenant",
@@ -117,7 +115,7 @@ public static class PdfReportGenerator
             });
         });
 
-        return document.GeneratePdf();
+        return Inventory_Management.Application.Common.PdfMemoryGuard.Render(() => document.GeneratePdf());
     }
 
     // ============================================================

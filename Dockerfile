@@ -23,6 +23,14 @@ RUN dotnet publish "Inventory-Management.Api.csproj" -c Release --no-restore -o 
 FROM mcr.microsoft.com/dotnet/aspnet:10.0 AS final
 WORKDIR /app
 
+# Low-memory tuning for 256 MB containers (e.g., AletCloud Free Solo plan)
+ENV DOTNET_gcServer=0 \
+    DOTNET_GCHeapHardLimitPercent=65 \
+    DOTNET_GCHighMemPercent=70 \
+    DOTNET_GCConserveMemory=9 \
+    DOTNET_TieredPGO=0 \
+    DOTNET_CLI_TELEMETRY_OPTOUT=1
+
 # Install Kerberos library to prevent Npgsql from crashing (Error 139 / libgssapi_krb5.so.2)
 RUN apt-get update && apt-get install -y libgssapi-krb5-2 && rm -rf /var/lib/apt/lists/*
 

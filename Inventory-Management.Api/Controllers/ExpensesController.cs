@@ -198,7 +198,7 @@ public class ExpensesController : ControllerBase
 
     [HttpPost("{id:guid}/attachments")]
     [Authorize(Policy = ExpenseAuthorizationPolicies.CreateExpenses)]
-    [RequestSizeLimit(52_428_800)]
+    [RequestSizeLimit(12_582_912)] // 12 MB cap (allows 10 MB receipt + multipart overhead safely on 256 MB RAM)
     [EndpointSummary("Upload a receipt or invoice attachment")]
     public async Task<ActionResult<ExpenseAttachmentDto>> UploadAttachment(
         Guid id,

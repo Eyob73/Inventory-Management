@@ -27,17 +27,12 @@ public class CustomerService : ICustomerService
         var customer = await _customerRepository.GetByIdAsync(id)
             ?? throw new KeyNotFoundException($"Customer with ID {id} not found.");
 
-        var allSales = await _saleRepository.GetAllAsync();
-        var customerSales = allSales
+        var customerSales = await _saleRepository.Query()
+            .AsNoTracking()
+            .Include(s => s.SaleItems)
             .Where(s => s.CustomerId == id && s.Status != "Cancelled")
             .OrderByDescending(s => s.CreatedAt)
-            .ToList();
-
-        var salesHistory = new List<CustomerSaleDto>();
-        foreach (var sale in customerSales)
-        {
-            var fullSale = await _saleRepository.GetWithItemsByIdAsync(sale.Id) ?? sale;
-            salesHistory.Add(new CustomerSaleDto
+            .Select(fullSale => new CustomerSaleDto
             {
                 Id = fullSale.Id,
                 SaleNumber = fullSale.SaleNumber,
@@ -53,8 +48,10 @@ public class CustomerService : ICustomerService
                     UnitPrice = item.UnitPrice,
                     TotalPrice = item.TotalPrice
                 }).ToList()
-            });
-        }
+            })
+            .ToListAsync();
+
+        var salesHistory = customerSales;
 
         return new CustomerDetailDto
         {
@@ -76,11 +73,16 @@ public class CustomerService : ICustomerService
     public async Task<IEnumerable<CustomerDto>> GetAllAsync()
     {
         var customers = await _customerRepository.GetAllAsync();
-        var allSales = await _saleRepository.GetAllAsync();
+        var salesStats = await _saleRepository.Query()
+            .AsNoTracking()
+            .Where(s => s.CustomerId != null && s.Status != "Cancelled")
+            .GroupBy(s => s.CustomerId!.Value)
+            .Select(g => new { CustomerId = g.Key, Count = g.Count(), Total = g.Sum(s => s.TotalAmount) })
+            .ToDictionaryAsync(x => x.CustomerId);
 
         return customers.Select(c =>
         {
-            var cSales = allSales.Where(s => s.CustomerId == c.Id && s.Status != "Cancelled").ToList();
+            salesStats.TryGetValue(c.Id, out var stats);
             return new CustomerDto
             {
                 Id = c.Id,
@@ -92,8 +94,8 @@ public class CustomerService : ICustomerService
                 IsActive = c.IsActive,
                 CreatedAt = c.CreatedAt,
                 UpdatedAt = c.UpdatedAt,
-                TotalSalesCount = cSales.Count,
-                TotalSpent = cSales.Sum(s => s.TotalAmount)
+                TotalSalesCount = stats?.Count ?? 0,
+                TotalSpent = stats?.Total ?? 0m
             };
         });
     }
@@ -106,10 +108,10 @@ public class CustomerService : ICustomerService
         if (string.IsNullOrWhiteSpace(dto.PhoneNumber))
             throw new ArgumentException("Customer phone number is required.");
 
-        var existingCustomers = await _customerRepository.GetAllAsync();
-        
         var trimmedPhone = dto.PhoneNumber.Trim();
-        if (existingCustomers.Any(c => !c.IsDeleted && c.PhoneNumber.Trim().Equals(trimmedPhone, StringComparison.OrdinalIgnoreCase)))
+        var lowerPhone = trimmedPhone.ToLower();
+        if (await _customerRepository.Query().AsNoTracking()
+            .AnyAsync(c => !c.IsDeleted && c.PhoneNumber.Trim().ToLower() == lowerPhone))
         {
             throw new ArgumentException($"A customer with phone number '{trimmedPhone}' already exists.");
         }
@@ -117,7 +119,9 @@ public class CustomerService : ICustomerService
         if (!string.IsNullOrWhiteSpace(dto.Email))
         {
             var trimmedEmail = dto.Email.Trim();
-            if (existingCustomers.Any(c => !c.IsDeleted && !string.IsNullOrEmpty(c.Email) && c.Email.Trim().Equals(trimmedEmail, StringComparison.OrdinalIgnoreCase)))
+            var lowerEmail = trimmedEmail.ToLower();
+            if (await _customerRepository.Query().AsNoTracking()
+                .AnyAsync(c => !c.IsDeleted && c.Email != null && c.Email.Trim().ToLower() == lowerEmail))
             {
                 throw new ArgumentException($"A customer with email address '{trimmedEmail}' already exists.");
             }
@@ -171,10 +175,10 @@ public class CustomerService : ICustomerService
         if (string.IsNullOrWhiteSpace(dto.PhoneNumber))
             throw new ArgumentException("Customer phone number is required.");
 
-        var existingCustomers = await _customerRepository.GetAllAsync();
-
         var trimmedPhone = dto.PhoneNumber.Trim();
-        if (existingCustomers.Any(c => c.Id != dto.Id && !c.IsDeleted && c.PhoneNumber.Trim().Equals(trimmedPhone, StringComparison.OrdinalIgnoreCase)))
+        var lowerPhone = trimmedPhone.ToLower();
+        if (await _customerRepository.Query().AsNoTracking()
+            .AnyAsync(c => c.Id != dto.Id && !c.IsDeleted && c.PhoneNumber.Trim().ToLower() == lowerPhone))
         {
             throw new ArgumentException($"Another customer with phone number '{trimmedPhone}' already exists.");
         }
@@ -182,7 +186,9 @@ public class CustomerService : ICustomerService
         if (!string.IsNullOrWhiteSpace(dto.Email))
         {
             var trimmedEmail = dto.Email.Trim();
-            if (existingCustomers.Any(c => c.Id != dto.Id && !c.IsDeleted && !string.IsNullOrEmpty(c.Email) && c.Email.Trim().Equals(trimmedEmail, StringComparison.OrdinalIgnoreCase)))
+            var lowerEmail = trimmedEmail.ToLower();
+            if (await _customerRepository.Query().AsNoTracking()
+                .AnyAsync(c => c.Id != dto.Id && !c.IsDeleted && c.Email != null && c.Email.Trim().ToLower() == lowerEmail))
             {
                 throw new ArgumentException($"Another customer with email address '{trimmedEmail}' already exists.");
             }
@@ -205,8 +211,11 @@ public class CustomerService : ICustomerService
             throw new ArgumentException("Another customer with the same phone number or email address already exists.");
         }
 
-        var allSales = await _saleRepository.GetAllAsync();
-        var cSales = allSales.Where(s => s.CustomerId == customer.Id && s.Status != "Cancelled").ToList();
+        var salesQuery = _saleRepository.Query()
+            .AsNoTracking()
+            .Where(s => s.CustomerId == customer.Id && s.Status != "Cancelled");
+        var totalSalesCount = await salesQuery.CountAsync();
+        var totalSpent = await salesQuery.SumAsync(s => (decimal?)s.TotalAmount) ?? 0m;
 
         return new CustomerDto
         {
@@ -219,8 +228,8 @@ public class CustomerService : ICustomerService
             IsActive = customer.IsActive,
             CreatedAt = customer.CreatedAt,
             UpdatedAt = customer.UpdatedAt,
-            TotalSalesCount = cSales.Count,
-            TotalSpent = cSales.Sum(s => s.TotalAmount)
+            TotalSalesCount = totalSalesCount,
+            TotalSpent = totalSpent
         };
     }
 
@@ -229,8 +238,10 @@ public class CustomerService : ICustomerService
         var customer = await _customerRepository.GetByIdAsync(id)
             ?? throw new KeyNotFoundException($"Customer with ID {id} not found.");
 
-        var allSales = await _saleRepository.GetAllAsync();
-        if (allSales.Any(s => s.CustomerId == id && s.Status != "Cancelled"))
+        var hasSales = await _saleRepository.Query()
+            .AsNoTracking()
+            .AnyAsync(s => s.CustomerId == id && s.Status != "Cancelled");
+        if (hasSales)
         {
             throw new InvalidOperationException($"Cannot delete customer '{customer.Name}' because they have associated sales records. Consider marking the customer as inactive instead.");
         }

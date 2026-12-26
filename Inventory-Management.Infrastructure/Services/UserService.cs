@@ -33,7 +33,7 @@ public class UserService : IUserService
 
     public async Task<IEnumerable<UserDto>> GetAllAsync(CancellationToken cancellationToken = default)
     {
-        var query = _userManager.Users.AsQueryable();
+        var query = _userManager.Users.AsNoTracking();
         if (_currentTenant?.TenantId != null)
         {
             query = query.Where(u => u.TenantId == _currentTenant.TenantId);
@@ -54,7 +54,7 @@ public class UserService : IUserService
         page = page < 1 ? 1 : page;
         pageSize = pageSize < 1 ? 10 : pageSize > 50 ? 50 : pageSize;
 
-        var query = _userManager.Users.AsQueryable();
+        var query = _userManager.Users.AsNoTracking();
 
         if (_currentTenant?.TenantId != null)
         {

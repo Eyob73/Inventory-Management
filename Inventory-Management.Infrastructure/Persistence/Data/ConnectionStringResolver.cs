@@ -28,8 +28,8 @@ public static class ConnectionStringResolver
         return raw;
     }
 
-    public const int DefaultMaxPoolSize = 15;
-    public const int DefaultConnectionIdleLifetimeSeconds = 60;
+    public const int DefaultMaxPoolSize = 8;
+    public const int DefaultConnectionIdleLifetimeSeconds = 30;
 
     /// <summary>
     /// Ensures Npgsql connection pool bounds are set when not explicitly specified by the caller,
