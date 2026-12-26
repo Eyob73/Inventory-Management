@@ -1,6 +1,8 @@
+using Inventory_Management.Api.Authorization;
 using Inventory_Management.Application.DTOs.Settings;
 using Inventory_Management.Application.Features.Settings.Commands;
 using Inventory_Management.Application.Features.Settings.Queries;
+using Inventory_Management.Domain.Constants;
 using MediatR;
 using Microsoft.AspNetCore.Authorization;
 using Microsoft.AspNetCore.Http;
@@ -41,7 +43,7 @@ public class SettingsController : ControllerBase
     }
 
     [HttpPut("pos-payment-verification")]
-    [Authorize(Roles = "Admin,Manager")]
+    [RequirePermission(Permissions.Settings.ManageFinancial)]
     [EndpointSummary("Update POS Payment Verification setting")]
     [EndpointDescription("Enables or disables POS payment verification via Cheki.et for the current user's tenant organization. Only Admin and Manager roles are authorized.")]
     [ProducesResponseType(typeof(PosPaymentVerificationSettingDto), StatusCodes.Status200OK)]

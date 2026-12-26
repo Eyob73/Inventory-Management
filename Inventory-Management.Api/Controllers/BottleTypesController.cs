@@ -1,7 +1,9 @@
+using Inventory_Management.Api.Authorization;
 using Inventory_Management.Application.Features.BottleTypes.Commands;
 using Inventory_Management.Application.Features.BottleTypes.DTOs;
 using Inventory_Management.Application.Features.BottleTypes.Queries;
 using Inventory_Management.Application.DTOs.Common;
+using Inventory_Management.Domain.Constants;
 using MediatR;
 using Microsoft.AspNetCore.Authorization;
 using Microsoft.AspNetCore.Mvc;
@@ -23,18 +25,21 @@ public class BottleTypesController : ControllerBase
     }
 
     [HttpGet]
+    [RequirePermission(Permissions.Bottles.View, Permissions.Bottles.ManageDeposits)]
     public async Task<ActionResult<List<BottleTypeDto>>> GetAll()
     {
         return Ok(await _mediator.Send(new GetBottleTypesQuery()));
     }
 
     [HttpGet("paged")]
+    [RequirePermission(Permissions.Bottles.View, Permissions.Bottles.ManageDeposits)]
     public async Task<ActionResult<PagedResponse<BottleTypeDto>>> GetPaged([FromQuery] PagedRequest request)
     {
         return Ok(await _mediator.Send(new GetPagedBottleTypesQuery(request)));
     }
 
     [HttpPost]
+    [RequirePermission(Permissions.Bottles.ManageDeposits)]
     public async Task<ActionResult<Guid>> Create([FromBody] CreateBottleTypeCommand command)
     {
         try
@@ -53,6 +58,7 @@ public class BottleTypesController : ControllerBase
     }
 
     [HttpPut("{id}")]
+    [RequirePermission(Permissions.Bottles.ManageDeposits)]
     public async Task<ActionResult> Update(Guid id, [FromBody] UpdateBottleTypeCommand command)
     {
         if (id != command.Id) return BadRequest();
@@ -73,6 +79,7 @@ public class BottleTypesController : ControllerBase
     }
 
     [HttpDelete("{id}")]
+    [RequirePermission(Permissions.Bottles.ManageDeposits)]
     public async Task<ActionResult> Delete(Guid id)
     {
         try

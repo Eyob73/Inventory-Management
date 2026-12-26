@@ -1,6 +1,8 @@
+using Inventory_Management.Api.Authorization;
 using Inventory_Management.Application.DTOs.Tenant;
 using Inventory_Management.Application.Features.Tenants.Commands;
 using Inventory_Management.Application.Features.Tenants.Queries;
+using Inventory_Management.Domain.Constants;
 using MediatR;
 using Microsoft.AspNetCore.Authorization;
 using Microsoft.AspNetCore.Http;
@@ -23,6 +25,7 @@ public class TenantsController : ControllerBase
     }
 
     [HttpGet]
+    [Authorize(Roles = AppRoles.SystemAdmin)]
     [EndpointSummary("Retrieve all tenants")]
     [EndpointDescription("Fetches a complete list of all registered SaaS customer organizations.")]
     [ProducesResponseType(typeof(IEnumerable<TenantDto>), StatusCodes.Status200OK)]
@@ -33,6 +36,7 @@ public class TenantsController : ControllerBase
     }
 
     [HttpGet("{id:guid}")]
+    [Authorize(Roles = AppRoles.SystemAdmin)]
     [EndpointSummary("Retrieve a tenant by ID")]
     [EndpointDescription("Fetches detailed information for a specific SaaS tenant by its unique identifier.")]
     [ProducesResponseType(typeof(TenantDto), StatusCodes.Status200OK)]
@@ -44,6 +48,7 @@ public class TenantsController : ControllerBase
     }
 
     [HttpPost]
+    [Authorize(Roles = AppRoles.SystemAdmin)]
     [EndpointSummary("Create a new tenant")]
     [EndpointDescription("Registers a new SaaS customer tenant organization in the system.")]
     [ProducesResponseType(typeof(TenantDto), StatusCodes.Status201Created)]
@@ -72,16 +77,31 @@ public class TenantsController : ControllerBase
     }
 
     [HttpPut("mine")]
-    [Authorize(Roles = "Admin,Manager")]
+    [RequirePermission(Permissions.Settings.ManageCompany)]
     [EndpointSummary("Update current user's tenant")]
     [EndpointDescription("Updates the profile details of the current user's SaaS tenant.")]
     [ProducesResponseType(typeof(TenantDto), StatusCodes.Status200OK)]
-    public async Task<ActionResult<TenantDto>> UpdateMyTenant([FromBody] UpdateMyTenantDto dto, CancellationToken cancellationToken = default)
+    public async Task<ActionResult<TenantDto>> UpdateMyTenant(
+        [FromBody] UpdateMyTenantDto dto,
+        [FromServices] Inventory_Management.Application.Interfaces.Services.IPermissionService permissionService,
+        CancellationToken cancellationToken = default)
     {
         var tenantIdClaim = User.FindFirst("TenantId")?.Value;
         if (string.IsNullOrEmpty(tenantIdClaim) || !Guid.TryParse(tenantIdClaim, out var tenantId))
         {
             return Unauthorized("User does not belong to a tenant.");
+        }
+
+        // Preserve existing rule: changing financial integration toggle requires settings.financial.manage
+        if (dto.PosPaymentVerificationEnabled.HasValue)
+        {
+            var userId = User.FindFirst(System.Security.Claims.ClaimTypes.NameIdentifier)?.Value;
+            var canManageFinancial = !string.IsNullOrEmpty(userId)
+                                     && await permissionService.HasPermissionAsync(userId, Permissions.Settings.ManageFinancial, cancellationToken);
+            if (!canManageFinancial)
+            {
+                dto.PosPaymentVerificationEnabled = null;
+            }
         }
 
         var updated = await _sender.Send(new UpdateMyTenantCommand(tenantId, dto), cancellationToken);

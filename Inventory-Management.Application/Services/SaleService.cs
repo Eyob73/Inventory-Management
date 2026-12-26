@@ -512,10 +512,16 @@ public class SaleService : ISaleService
         return MapToDto(created!, includeCost);
     }
 
-    public async Task<PagedResponse<SaleDto>> GetPagedSalesAsync(SaleFilterDto filter, string? currentUserId, string? currentRole)
+    public Task<PagedResponse<SaleDto>> GetPagedSalesAsync(SaleFilterDto filter, string? currentUserId, string? currentRole)
     {
-        var includeCost = IsPrivilegedRole(currentRole);
-        var pagedSales = await _saleRepository.GetPagedSalesAsync(filter, currentUserId, currentRole);
+        var privileged = IsPrivilegedRole(currentRole);
+        return GetPagedSalesAsync(filter, currentUserId, canViewAllSales: privileged, includeCost: privileged);
+    }
+
+    public async Task<PagedResponse<SaleDto>> GetPagedSalesAsync(SaleFilterDto filter, string? currentUserId, bool canViewAllSales, bool includeCost)
+    {
+        var repoRole = canViewAllSales ? "Admin" : "Sales";
+        var pagedSales = await _saleRepository.GetPagedSalesAsync(filter, currentUserId, repoRole);
         return new PagedResponse<SaleDto>
         {
             Items = pagedSales.Items.Select(s => MapToDto(s, includeCost)).ToList(),

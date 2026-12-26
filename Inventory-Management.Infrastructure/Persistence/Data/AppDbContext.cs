@@ -60,6 +60,12 @@ public class AppDbContext : IdentityDbContext<AppUser>
     public DbSet<PaymentDestination> PaymentDestinations { get; set; }
     public DbSet<PaymentVerification> PaymentVerifications { get; set; }
 
+    // Dynamic RBAC Permission Management
+    public DbSet<Permission> Permissions { get; set; }
+    public DbSet<RolePermission> RolePermissions { get; set; }
+    public DbSet<UserPermission> UserPermissions { get; set; }
+    public DbSet<PermissionAuditLog> PermissionAuditLogs { get; set; }
+
     // Independent Expense Tracking Module
     public DbSet<ExpenseCategory> ExpenseCategories { get; set; }
     public DbSet<ExpensePaymentMethod> ExpensePaymentMethods { get; set; }

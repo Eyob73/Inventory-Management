@@ -1,6 +1,8 @@
 using System.Security.Claims;
+using Inventory_Management.Api.Authorization;
 using Inventory_Management.Application.DTOs.Payment;
 using Inventory_Management.Application.Interfaces.Services;
+using Inventory_Management.Domain.Constants;
 using Microsoft.AspNetCore.Authorization;
 using Microsoft.AspNetCore.Http;
 using Microsoft.AspNetCore.Mvc;
@@ -9,7 +11,7 @@ namespace Inventory_Management.Api.Controllers;
 
 [ApiController]
 [Route("api/payment-destinations")]
-[Authorize(Roles = "Admin,Manager,Sales")]
+[Authorize]
 [Tags("Payment Destinations")]
 [Produces("application/json")]
 [ProducesResponseType(StatusCodes.Status500InternalServerError)]
@@ -23,6 +25,7 @@ public class PaymentDestinationsController : ControllerBase
     }
 
     [HttpGet]
+    [RequirePermission(Permissions.Payments.Verify, Permissions.Payments.Manage)]
     [EndpointSummary("List payment destinations")]
     [EndpointDescription("Retrieves registered bank accounts and Telebirr receiving destinations for the current tenant.")]
     [ProducesResponseType(typeof(List<PaymentDestinationDto>), StatusCodes.Status200OK)]
@@ -33,6 +36,7 @@ public class PaymentDestinationsController : ControllerBase
     }
 
     [HttpGet("supported-banks")]
+    [RequirePermission(Permissions.Payments.Verify, Permissions.Payments.Manage)]
     [EndpointSummary("Discover supported banks")]
     [EndpointDescription("Retrieves the live list of supported banking institutions and mobile money providers supported by Cheki.")]
     [ProducesResponseType(typeof(List<ChekiBankDto>), StatusCodes.Status200OK)]
@@ -43,6 +47,7 @@ public class PaymentDestinationsController : ControllerBase
     }
 
     [HttpGet("{id:guid}")]
+    [RequirePermission(Permissions.Payments.Verify, Permissions.Payments.Manage)]
     [EndpointSummary("Get payment destination by ID")]
     [ProducesResponseType(typeof(PaymentDestinationDto), StatusCodes.Status200OK)]
     [ProducesResponseType(StatusCodes.Status404NotFound)]
@@ -60,7 +65,7 @@ public class PaymentDestinationsController : ControllerBase
     }
 
     [HttpPost]
-    [Authorize(Roles = "Admin,Manager")]
+    [RequirePermission(Permissions.Payments.Manage)]
     [EndpointSummary("Register a payment destination")]
     [ProducesResponseType(typeof(PaymentDestinationDto), StatusCodes.Status201Created)]
     [ProducesResponseType(StatusCodes.Status400BadRequest)]
@@ -83,7 +88,7 @@ public class PaymentDestinationsController : ControllerBase
     }
 
     [HttpPut("{id:guid}")]
-    [Authorize(Roles = "Admin,Manager")]
+    [RequirePermission(Permissions.Payments.Manage)]
     [EndpointSummary("Update a payment destination")]
     [ProducesResponseType(typeof(PaymentDestinationDto), StatusCodes.Status200OK)]
     [ProducesResponseType(StatusCodes.Status400BadRequest)]
@@ -110,7 +115,7 @@ public class PaymentDestinationsController : ControllerBase
     }
 
     [HttpPatch("{id:guid}/default")]
-    [Authorize(Roles = "Admin,Manager")]
+    [RequirePermission(Permissions.Payments.Manage)]
     [EndpointSummary("Set payment destination as default")]
     [ProducesResponseType(StatusCodes.Status204NoContent)]
     [ProducesResponseType(StatusCodes.Status400BadRequest)]
@@ -133,7 +138,7 @@ public class PaymentDestinationsController : ControllerBase
     }
 
     [HttpPatch("{id:guid}/status")]
-    [Authorize(Roles = "Admin,Manager")]
+    [RequirePermission(Permissions.Payments.Manage)]
     [EndpointSummary("Activate or deactivate payment destination")]
     [ProducesResponseType(StatusCodes.Status204NoContent)]
     [ProducesResponseType(StatusCodes.Status404NotFound)]
@@ -151,7 +156,7 @@ public class PaymentDestinationsController : ControllerBase
     }
 
     [HttpDelete("{id:guid}")]
-    [Authorize(Roles = "Admin,Manager")]
+    [RequirePermission(Permissions.Payments.Manage)]
     [EndpointSummary("Delete a payment destination")]
     [ProducesResponseType(StatusCodes.Status204NoContent)]
     [ProducesResponseType(StatusCodes.Status404NotFound)]

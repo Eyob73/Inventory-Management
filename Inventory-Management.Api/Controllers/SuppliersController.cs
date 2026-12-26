@@ -1,5 +1,7 @@
+using Inventory_Management.Api.Authorization;
 using Inventory_Management.Application.DTOs.Supplier;
 using Inventory_Management.Application.Interfaces.Services;
+using Inventory_Management.Domain.Constants;
 using Microsoft.AspNetCore.Authorization;
 using Microsoft.AspNetCore.Http;
 using Microsoft.AspNetCore.Mvc;
@@ -22,7 +24,7 @@ public class SuppliersController : ControllerBase
     }
 
     [HttpGet]
-    [Authorize(Roles = "Admin,Manager,Sales")]
+    [RequirePermission(Permissions.Suppliers.View)]
     [EndpointSummary("Retrieve all suppliers")]
     [ProducesResponseType(typeof(IEnumerable<SupplierDto>), StatusCodes.Status200OK)]
     public async Task<ActionResult<IEnumerable<SupplierDto>>> GetAll()
@@ -32,7 +34,7 @@ public class SuppliersController : ControllerBase
     }
 
     [HttpGet("{id:guid}")]
-    [Authorize(Roles = "Admin,Manager,Sales")]
+    [RequirePermission(Permissions.Suppliers.View)]
     [EndpointSummary("Retrieve a supplier by ID")]
     [ProducesResponseType(typeof(SupplierDetailDto), StatusCodes.Status200OK)]
     [ProducesResponseType(StatusCodes.Status404NotFound)]
@@ -50,7 +52,7 @@ public class SuppliersController : ControllerBase
     }
 
     [HttpPost]
-    [Authorize(Roles = "Admin,Manager")]
+    [RequirePermission(Permissions.Suppliers.Create)]
     [EndpointSummary("Create a new supplier")]
     [ProducesResponseType(typeof(SupplierDto), StatusCodes.Status201Created)]
     [ProducesResponseType(StatusCodes.Status400BadRequest)]
@@ -68,7 +70,7 @@ public class SuppliersController : ControllerBase
     }
 
     [HttpPut("{id:guid}")]
-    [Authorize(Roles = "Admin,Manager")]
+    [RequirePermission(Permissions.Suppliers.Edit)]
     [EndpointSummary("Update an existing supplier")]
     [ProducesResponseType(typeof(SupplierDto), StatusCodes.Status200OK)]
     [ProducesResponseType(StatusCodes.Status400BadRequest)]
@@ -94,7 +96,7 @@ public class SuppliersController : ControllerBase
     }
 
     [HttpDelete("{id:guid}")]
-    [Authorize(Roles = "Admin")]
+    [RequirePermission(Permissions.Suppliers.Delete)]
     [EndpointSummary("Delete a supplier")]
     [ProducesResponseType(StatusCodes.Status204NoContent)]
     [ProducesResponseType(StatusCodes.Status400BadRequest)]

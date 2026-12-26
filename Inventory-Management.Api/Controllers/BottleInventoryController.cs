@@ -1,8 +1,10 @@
+using Inventory_Management.Api.Authorization;
 using Inventory_Management.Application.Features.BottleInventory.Commands;
 using Inventory_Management.Application.Features.BottleInventory.DTOs;
 using Inventory_Management.Application.Features.BottleInventory.Queries;
 using Inventory_Management.Application.DTOs.Common;
 using Inventory_Management.Api.Filters;
+using Inventory_Management.Domain.Constants;
 using MediatR;
 using Microsoft.AspNetCore.Authorization;
 using Microsoft.AspNetCore.Mvc;
@@ -23,18 +25,20 @@ public class BottleInventoryController : ControllerBase
     }
 
     [HttpGet]
+    [RequirePermission(Permissions.Bottles.View, Permissions.Bottles.Adjust, Permissions.Bottles.AddFull, Permissions.Bottles.RemoveFull)]
     public async Task<ActionResult<List<BottleInventoryDto>>> GetAll()
     {
         return Ok(await _mediator.Send(new GetBottleInventoryQuery()));
     }
 
     [HttpGet("paged")]
+    [RequirePermission(Permissions.Bottles.View, Permissions.Bottles.Adjust, Permissions.Bottles.AddFull, Permissions.Bottles.RemoveFull)]
     public async Task<ActionResult<PagedResponse<BottleInventoryDto>>> GetPaged([FromQuery] PagedRequest request)
     {
         return Ok(await _mediator.Send(new GetPagedBottleInventoryQuery(request)));
     }
 
-    [Authorize(Roles = "Admin,Manager")]
+    [RequirePermission(Permissions.Bottles.Adjust)]
     [HttpPost("adjust")]
     public async Task<ActionResult> Adjust([FromBody] AdjustBottleInventoryCommand command)
     {
@@ -58,7 +62,7 @@ public class BottleInventoryController : ControllerBase
         }
     }
 
-    [Authorize(Roles = "Admin,Manager")]
+    [RequirePermission(Permissions.Bottles.AddFull)]
     [HttpPost("add-full")]
     public async Task<ActionResult<BottleInventoryDto>> AddFull([FromBody] AddFullBottlesCommand command)
     {
@@ -85,7 +89,7 @@ public class BottleInventoryController : ControllerBase
         }
     }
 
-    [Authorize(Roles = "Admin,Manager")]
+    [RequirePermission(Permissions.Bottles.RemoveFull)]
     [HttpPost("decrease-full")]
     public async Task<ActionResult<BottleInventoryDto>> DecreaseFull([FromBody] DecreaseFullBottlesCommand command)
     {

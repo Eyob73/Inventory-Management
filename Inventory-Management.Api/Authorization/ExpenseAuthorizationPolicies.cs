@@ -1,4 +1,3 @@
-using Inventory_Management.Application.Common;
 using Inventory_Management.Domain.Enums;
 using Microsoft.AspNetCore.Authorization;
 
@@ -20,17 +19,16 @@ public static class ExpenseAuthorizationPolicies
 
     public static void Register(AuthorizationOptions options)
     {
-        options.AddPolicy(ViewExpenses, p => p.RequireAuthenticatedUser().RequireAssertion(ctx => ExpenseAuthorizationHelper.HasPermission(ctx.User, ExpensePermissions.View)));
-        options.AddPolicy(CreateExpenses, p => p.RequireAuthenticatedUser().RequireAssertion(ctx => ExpenseAuthorizationHelper.HasPermission(ctx.User, ExpensePermissions.Create)));
-        options.AddPolicy(EditExpenses, p => p.RequireAuthenticatedUser().RequireAssertion(ctx => ExpenseAuthorizationHelper.HasPermission(ctx.User, ExpensePermissions.Edit)));
-        options.AddPolicy(DeleteExpenses, p => p.RequireAuthenticatedUser().RequireAssertion(ctx => ExpenseAuthorizationHelper.HasPermission(ctx.User, ExpensePermissions.Delete)));
-        options.AddPolicy(ManageCategories, p => p.RequireAuthenticatedUser().RequireAssertion(ctx => ExpenseAuthorizationHelper.HasPermission(ctx.User, ExpensePermissions.ManageCategories)));
-        options.AddPolicy(ManagePaymentMethods, p => p.RequireAuthenticatedUser().RequireAssertion(ctx => ExpenseAuthorizationHelper.HasPermission(ctx.User, ExpensePermissions.ManagePaymentMethods)));
-        options.AddPolicy(ManageRecurring, p => p.RequireAuthenticatedUser().RequireAssertion(ctx => ExpenseAuthorizationHelper.HasPermission(ctx.User, ExpensePermissions.ManageRecurring)));
-        options.AddPolicy(ManageBudgets, p => p.RequireAuthenticatedUser().RequireAssertion(ctx => ExpenseAuthorizationHelper.HasPermission(ctx.User, ExpensePermissions.ManageBudgets)));
-        options.AddPolicy(ViewReports, p => p.RequireAuthenticatedUser().RequireAssertion(ctx => ExpenseAuthorizationHelper.HasPermission(ctx.User, ExpensePermissions.ViewReports)));
-        options.AddPolicy(ExportReports, p => p.RequireAuthenticatedUser().RequireAssertion(ctx => ExpenseAuthorizationHelper.HasPermission(ctx.User, ExpensePermissions.ExportReports)));
-        options.AddPolicy(ManageSettings, p => p.RequireAuthenticatedUser().RequireAssertion(ctx => ExpenseAuthorizationHelper.HasPermission(ctx.User, ExpensePermissions.ManageSettings)));
+        options.AddPolicy(ViewExpenses, p => p.RequireAuthenticatedUser().AddRequirements(new PermissionRequirement(ExpensePermissions.View)));
+        options.AddPolicy(CreateExpenses, p => p.RequireAuthenticatedUser().AddRequirements(new PermissionRequirement(ExpensePermissions.Create)));
+        options.AddPolicy(EditExpenses, p => p.RequireAuthenticatedUser().AddRequirements(new PermissionRequirement(ExpensePermissions.Edit)));
+        options.AddPolicy(DeleteExpenses, p => p.RequireAuthenticatedUser().AddRequirements(new PermissionRequirement(ExpensePermissions.Delete)));
+        options.AddPolicy(ManageCategories, p => p.RequireAuthenticatedUser().AddRequirements(new PermissionRequirement(ExpensePermissions.ManageCategories)));
+        options.AddPolicy(ManagePaymentMethods, p => p.RequireAuthenticatedUser().AddRequirements(new PermissionRequirement(ExpensePermissions.ManagePaymentMethods)));
+        options.AddPolicy(ManageRecurring, p => p.RequireAuthenticatedUser().AddRequirements(new PermissionRequirement(ExpensePermissions.ManageRecurring)));
+        options.AddPolicy(ManageBudgets, p => p.RequireAuthenticatedUser().AddRequirements(new PermissionRequirement(ExpensePermissions.ManageBudgets)));
+        options.AddPolicy(ViewReports, p => p.RequireAuthenticatedUser().AddRequirements(new PermissionRequirement(ExpensePermissions.ViewReports)));
+        options.AddPolicy(ExportReports, p => p.RequireAuthenticatedUser().AddRequirements(new PermissionRequirement(ExpensePermissions.ExportReports)));
+        options.AddPolicy(ManageSettings, p => p.RequireAuthenticatedUser().AddRequirements(new PermissionRequirement(ExpensePermissions.ManageSettings)));
     }
 }
-

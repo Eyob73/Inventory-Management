@@ -1,5 +1,7 @@
+using Inventory_Management.Api.Authorization;
 using Inventory_Management.Application.DTOs.Category;
 using Inventory_Management.Application.Interfaces.Services;
+using Inventory_Management.Domain.Constants;
 using Microsoft.AspNetCore.Authorization;
 using Microsoft.AspNetCore.Http;
 using Microsoft.AspNetCore.Mvc;
@@ -22,6 +24,7 @@ public class CategoriesController : ControllerBase
     }
 
     [HttpGet]
+    [RequirePermission(Permissions.Categories.View)]
     [EndpointSummary("Retrieve all categories")]
     [EndpointDescription("Fetches a complete list of all product categories in the inventory system.")]
     [ProducesResponseType(typeof(IEnumerable<CategoryDto>), StatusCodes.Status200OK)]
@@ -32,6 +35,7 @@ public class CategoriesController : ControllerBase
     }
 
     [HttpGet("{id:guid}")]
+    [RequirePermission(Permissions.Categories.View)]
     [EndpointSummary("Retrieve a category by ID")]
     [EndpointDescription("Fetches detailed information about a specific product category using its unique identifier, including its assigned products.")]
     [ProducesResponseType(typeof(CategoryDetailDto), StatusCodes.Status200OK)]
@@ -50,6 +54,7 @@ public class CategoriesController : ControllerBase
     }
 
     [HttpPost]
+    [RequirePermission(Permissions.Categories.Create)]
     [EndpointSummary("Create a new category")]
     [EndpointDescription("Creates a new product category in the system with the provided details.")]
     [ProducesResponseType(typeof(CategoryDto), StatusCodes.Status201Created)]
@@ -68,6 +73,7 @@ public class CategoriesController : ControllerBase
     }
 
     [HttpPut("{id:guid}")]
+    [RequirePermission(Permissions.Categories.Edit)]
     [EndpointSummary("Update an existing category")]
     [EndpointDescription("Updates an existing product category using the specified ID and payload.")]
     [ProducesResponseType(typeof(CategoryDto), StatusCodes.Status200OK)]
@@ -94,6 +100,7 @@ public class CategoriesController : ControllerBase
     }
 
     [HttpDelete("{id:guid}")]
+    [RequirePermission(Permissions.Categories.Delete)]
     [EndpointSummary("Delete a category")]
     [EndpointDescription("Removes a product category from the system using its unique identifier.")]
     [ProducesResponseType(StatusCodes.Status204NoContent)]

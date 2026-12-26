@@ -1,7 +1,9 @@
 using System.Security.Claims;
+using Inventory_Management.Api.Authorization;
 using Inventory_Management.Application.DTOs.Common;
 using Inventory_Management.Application.DTOs.Payment;
 using Inventory_Management.Application.Interfaces.Services;
+using Inventory_Management.Domain.Constants;
 using Inventory_Management.Domain.Entities;
 using Microsoft.AspNetCore.Authorization;
 using Microsoft.AspNetCore.Http;
@@ -12,7 +14,7 @@ namespace Inventory_Management.Api.Controllers;
 
 [ApiController]
 [Route("api/payments")]
-[Authorize(Roles = "Admin,Manager,Sales")]
+[Authorize]
 [Tags("Payment Verification")]
 [Produces("application/json")]
 [ProducesResponseType(StatusCodes.Status500InternalServerError)]
@@ -30,6 +32,7 @@ public class PaymentsController : ControllerBase
     }
 
     [HttpPost("verify")]
+    [RequirePermission(Permissions.Payments.Verify)]
     [EndpointSummary("Verify customer payment with Cheki.et")]
     [EndpointDescription("Validates a submitted transaction reference or receipt link against the bank provider and matches destination details before applying the payment to the sale.")]
     [ProducesResponseType(typeof(VerifyPaymentResponseDto), StatusCodes.Status200OK)]
@@ -71,6 +74,7 @@ public class PaymentsController : ControllerBase
     }
 
     [HttpGet("verifications")]
+    [RequirePermission(Permissions.Payments.Verify)]
     [EndpointSummary("List verification transaction history")]
     [EndpointDescription("Retrieves paged verification transaction history with filters for reference, provider, status, and dates.")]
     [ProducesResponseType(typeof(PagedResponse<PaymentVerificationItemDto>), StatusCodes.Status200OK)]
@@ -83,6 +87,7 @@ public class PaymentsController : ControllerBase
     }
 
     [HttpGet("verifications/{id:guid}")]
+    [RequirePermission(Permissions.Payments.Verify)]
     [EndpointSummary("Get verification transaction details")]
     [ProducesResponseType(typeof(PaymentVerificationItemDto), StatusCodes.Status200OK)]
     [ProducesResponseType(StatusCodes.Status404NotFound)]
@@ -100,6 +105,7 @@ public class PaymentsController : ControllerBase
     }
 
     [HttpGet("verifications/summary")]
+    [RequirePermission(Permissions.Payments.Verify)]
     [EndpointSummary("Get payment verification summary stats")]
     [ProducesResponseType(typeof(PaymentVerificationSummaryDto), StatusCodes.Status200OK)]
     public async Task<ActionResult<PaymentVerificationSummaryDto>> GetSummary(CancellationToken cancellationToken)
@@ -109,6 +115,7 @@ public class PaymentsController : ControllerBase
     }
 
     [HttpGet("eligible-sales")]
+    [RequirePermission(Permissions.Payments.Verify)]
     [EndpointSummary("List eligible sales awaiting payment")]
     [EndpointDescription("Retrieves sales with outstanding balances eligible for payment verification.")]
     [ProducesResponseType(typeof(List<EligibleSaleDto>), StatusCodes.Status200OK)]
@@ -119,6 +126,7 @@ public class PaymentsController : ControllerBase
     }
 
     [HttpPost("verifications/{id:guid}/retry")]
+    [RequirePermission(Permissions.Payments.Verify)]
     [EndpointSummary("Retry a transient failed verification attempt")]
     [ProducesResponseType(typeof(VerifyPaymentResponseDto), StatusCodes.Status200OK)]
     [ProducesResponseType(StatusCodes.Status400BadRequest)]
@@ -143,7 +151,7 @@ public class PaymentsController : ControllerBase
     }
 
     [HttpPost("verifications/{id:guid}/manual-review")]
-    [Authorize(Roles = "Admin,Manager")]
+    [RequirePermission(Permissions.Payments.Manage)]
     [EndpointSummary("Approve or reject a transaction requiring manual review")]
     [EndpointDescription("Authorized review action to manually confirm or reject a payment that could not be automatically confirmed by the destination matcher.")]
     [ProducesResponseType(typeof(PaymentVerificationItemDto), StatusCodes.Status200OK)]
@@ -159,14 +167,13 @@ public class PaymentsController : ControllerBase
         {
             var userId = User.FindFirstValue(ClaimTypes.NameIdentifier);
             var userName = User.Identity?.Name;
-            var role = User.IsInRole("Admin") ? "Admin" : User.IsInRole("Manager") ? "Manager" : null;
-
+            // Policy already validated Permissions.Payments.Manage; pass privileged role token to service guard.
             var result = await _verificationService.ProcessManualReviewAsync(
                 id,
                 dto,
                 userId,
                 userName,
-                role,
+                AppRoles.Admin,
                 cancellationToken);
 
             return Ok(result);

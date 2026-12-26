@@ -1,5 +1,7 @@
+using Inventory_Management.Api.Authorization;
 using Inventory_Management.Application.Features.BottleReports.DTOs;
 using Inventory_Management.Application.Features.BottleReports.Queries;
+using Inventory_Management.Domain.Constants;
 using MediatR;
 using Microsoft.AspNetCore.Authorization;
 using Microsoft.AspNetCore.Mvc;
@@ -23,6 +25,7 @@ public class BottleReportsController : ControllerBase
     }
 
     [HttpGet]
+    [RequirePermission(Permissions.Bottles.ViewReports)]
     public async Task<ActionResult<BottleReportResponse>> GetReport(
         [FromQuery] string type = "movement",
         [FromQuery] DateTime? startDate = null,
@@ -40,6 +43,7 @@ public class BottleReportsController : ControllerBase
     }
 
     [HttpGet("stats")]
+    [RequirePermission(Permissions.Bottles.ViewReports, Permissions.Bottles.View)]
     public async Task<ActionResult> GetStats()
     {
         var result = await _mediator.Send(new GetBottleDashboardStatsQuery());

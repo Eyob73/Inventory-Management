@@ -47,6 +47,11 @@ builder.Services.AddAuthorization(options =>
 {
     Inventory_Management.Api.Authorization.ExpenseAuthorizationPolicies.Register(options);
 });
+builder.Services.AddMemoryCache();
+builder.Services.AddSingleton<Microsoft.AspNetCore.Authorization.IAuthorizationPolicyProvider, Inventory_Management.Api.Authorization.PermissionPolicyProvider>();
+builder.Services.AddScoped<Microsoft.AspNetCore.Authorization.IAuthorizationHandler, Inventory_Management.Api.Authorization.PermissionAuthorizationHandler>();
+builder.Services.AddScoped<IPermissionService, PermissionService>();
+builder.Services.AddScoped<IPermissionChangeNotifier, Inventory_Management.Api.Services.SignalRPermissionChangeNotifier>();
 builder.Services.AddProblemDetails(options =>
 {
     options.CustomizeProblemDetails = context =>

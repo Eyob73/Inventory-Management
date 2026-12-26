@@ -35,25 +35,33 @@ public class ExpensesController : ControllerBase
 
     [HttpGet("permissions")]
     [EndpointSummary("Get current user's effective expense permissions")]
-    public ActionResult<ExpensePermissionsDto> GetPermissions()
+    public async Task<ActionResult<ExpensePermissionsDto>> GetPermissions(
+        [FromServices] Inventory_Management.Application.Interfaces.Services.IPermissionService permissionService,
+        CancellationToken cancellationToken = default)
     {
         var actor = ExpenseAuthorizationHelper.BuildUserContext(User);
+        var effectiveAll = await permissionService.GetEffectivePermissionsAsync(actor.UserId, cancellationToken);
+        var expenseEffective = effectiveAll
+            .Where(p => ExpensePermissions.All.Contains(p, StringComparer.OrdinalIgnoreCase))
+            .OrderBy(x => x)
+            .ToList();
+
         return Ok(new ExpensePermissionsDto
         {
             Role = actor.PrimaryRole,
-            CanView = actor.Permissions.Contains(ExpensePermissions.View),
-            CanCreate = actor.Permissions.Contains(ExpensePermissions.Create),
-            CanEdit = actor.Permissions.Contains(ExpensePermissions.Edit),
-            CanDelete = actor.Permissions.Contains(ExpensePermissions.Delete),
-            CanManageCategories = actor.Permissions.Contains(ExpensePermissions.ManageCategories),
-            CanManagePaymentMethods = actor.Permissions.Contains(ExpensePermissions.ManagePaymentMethods),
-            CanManageRecurring = actor.Permissions.Contains(ExpensePermissions.ManageRecurring),
-            CanManageBudgets = actor.Permissions.Contains(ExpensePermissions.ManageBudgets),
-            CanViewReports = actor.Permissions.Contains(ExpensePermissions.ViewReports),
-            CanExportReports = actor.Permissions.Contains(ExpensePermissions.ExportReports),
-            CanManageSettings = actor.Permissions.Contains(ExpensePermissions.ManageSettings),
+            CanView = effectiveAll.Contains(ExpensePermissions.View),
+            CanCreate = effectiveAll.Contains(ExpensePermissions.Create),
+            CanEdit = effectiveAll.Contains(ExpensePermissions.Edit),
+            CanDelete = effectiveAll.Contains(ExpensePermissions.Delete),
+            CanManageCategories = effectiveAll.Contains(ExpensePermissions.ManageCategories),
+            CanManagePaymentMethods = effectiveAll.Contains(ExpensePermissions.ManagePaymentMethods),
+            CanManageRecurring = effectiveAll.Contains(ExpensePermissions.ManageRecurring),
+            CanManageBudgets = effectiveAll.Contains(ExpensePermissions.ManageBudgets),
+            CanViewReports = effectiveAll.Contains(ExpensePermissions.ViewReports),
+            CanExportReports = effectiveAll.Contains(ExpensePermissions.ExportReports),
+            CanManageSettings = effectiveAll.Contains(ExpensePermissions.ManageSettings),
             OwnExpensesOnly = actor.IsSalesOnly,
-            Permissions = actor.Permissions.OrderBy(x => x).ToList()
+            Permissions = expenseEffective
         });
     }
 

@@ -1,5 +1,7 @@
+using Inventory_Management.Api.Authorization;
 using Inventory_Management.Application.DTOs.Report;
 using Inventory_Management.Application.Interfaces.Services;
+using Inventory_Management.Domain.Constants;
 using Microsoft.AspNetCore.Authorization;
 using Microsoft.AspNetCore.Http;
 using Microsoft.AspNetCore.Mvc;
@@ -8,7 +10,7 @@ using System.Security.Claims;
 
 namespace Inventory_Management.Api.Controllers;
 
-[Authorize(Roles = "Admin,Manager,Sales")]
+[Authorize]
 [ApiController]
 [Route("api/reports")]
 [Tags("Reports")]
@@ -19,89 +21,96 @@ namespace Inventory_Management.Api.Controllers;
 public class ReportsController : ControllerBase
 {
     private readonly IReportService _reports;
+    private readonly IPermissionService _permissionService;
 
-    public ReportsController(IReportService reports)
+    public ReportsController(IReportService reports, IPermissionService permissionService)
     {
         _reports = reports;
+        _permissionService = permissionService;
     }
 
     [HttpGet("dashboard")]
+    [RequirePermission(Permissions.Reports.ViewDashboard)]
     [EndpointSummary("Reports dashboard summary")]
     [ProducesResponseType(typeof(DashboardReportDto), StatusCodes.Status200OK)]
     [ProducesResponseType(StatusCodes.Status400BadRequest)]
     public Task<ActionResult<DashboardReportDto>> Dashboard([FromQuery] ReportFilterDto filter, CancellationToken cancellationToken)
-        => Execute(filter, () => _reports.GetDashboardAsync(filter, cancellationToken));
+        => Execute(filter, () => _reports.GetDashboardAsync(filter, cancellationToken), cancellationToken);
 
     [HttpGet("sales")]
+    [RequirePermission(Permissions.Reports.ViewSales)]
     [EndpointSummary("Sales report")]
     [ProducesResponseType(typeof(SalesReportDto), StatusCodes.Status200OK)]
     [ProducesResponseType(StatusCodes.Status400BadRequest)]
     public Task<ActionResult<SalesReportDto>> Sales([FromQuery] ReportFilterDto filter, CancellationToken cancellationToken)
-        => Execute(filter, () => _reports.GetSalesAsync(filter, cancellationToken));
+        => Execute(filter, () => _reports.GetSalesAsync(filter, cancellationToken), cancellationToken);
 
     [HttpGet("purchases")]
-    [Authorize(Roles = "Admin,Manager")]
+    [RequirePermission(Permissions.Reports.ViewPurchases)]
     [EndpointSummary("Purchase report")]
     [ProducesResponseType(typeof(PurchasesReportDto), StatusCodes.Status200OK)]
     [ProducesResponseType(StatusCodes.Status400BadRequest)]
     public Task<ActionResult<PurchasesReportDto>> Purchases([FromQuery] ReportFilterDto filter, CancellationToken cancellationToken)
-        => Execute(filter, () => _reports.GetPurchasesAsync(filter, cancellationToken));
+        => Execute(filter, () => _reports.GetPurchasesAsync(filter, cancellationToken), cancellationToken);
 
     [HttpGet("inventory")]
-    [Authorize(Roles = "Admin,Manager")]
+    [RequirePermission(Permissions.Reports.ViewInventory)]
     [EndpointSummary("Inventory report")]
     [ProducesResponseType(typeof(InventoryReportDto), StatusCodes.Status200OK)]
     [ProducesResponseType(StatusCodes.Status400BadRequest)]
     public Task<ActionResult<InventoryReportDto>> Inventory([FromQuery] ReportFilterDto filter, CancellationToken cancellationToken)
-        => Execute(filter, () => _reports.GetInventoryAsync(filter, cancellationToken));
+        => Execute(filter, () => _reports.GetInventoryAsync(filter, cancellationToken), cancellationToken);
 
     [HttpGet("low-stock")]
-    [Authorize(Roles = "Admin,Manager")]
+    [RequirePermission(Permissions.Reports.ViewInventory)]
     [EndpointSummary("Low stock report")]
     [ProducesResponseType(typeof(LowStockReportDto), StatusCodes.Status200OK)]
     [ProducesResponseType(StatusCodes.Status400BadRequest)]
     public Task<ActionResult<LowStockReportDto>> LowStock([FromQuery] ReportFilterDto filter, CancellationToken cancellationToken)
-        => Execute(filter, () => _reports.GetLowStockAsync(filter, cancellationToken));
+        => Execute(filter, () => _reports.GetLowStockAsync(filter, cancellationToken), cancellationToken);
 
     [HttpGet("products")]
+    [RequirePermission(Permissions.Reports.ViewSales)]
     [EndpointSummary("Product performance report")]
     [ProducesResponseType(typeof(ProductPerformanceReportDto), StatusCodes.Status200OK)]
     [ProducesResponseType(StatusCodes.Status400BadRequest)]
     public Task<ActionResult<ProductPerformanceReportDto>> Products([FromQuery] ReportFilterDto filter, CancellationToken cancellationToken)
-        => Execute(filter, () => _reports.GetProductsAsync(filter, cancellationToken));
+        => Execute(filter, () => _reports.GetProductsAsync(filter, cancellationToken), cancellationToken);
 
     [HttpGet("customers")]
+    [RequirePermission(Permissions.Reports.ViewSales)]
     [EndpointSummary("Customer report")]
     [ProducesResponseType(typeof(CustomerReportDto), StatusCodes.Status200OK)]
     [ProducesResponseType(StatusCodes.Status400BadRequest)]
     public Task<ActionResult<CustomerReportDto>> Customers([FromQuery] ReportFilterDto filter, CancellationToken cancellationToken)
-        => Execute(filter, () => _reports.GetCustomersAsync(filter, cancellationToken));
+        => Execute(filter, () => _reports.GetCustomersAsync(filter, cancellationToken), cancellationToken);
 
     [HttpGet("suppliers")]
-    [Authorize(Roles = "Admin,Manager")]
+    [RequirePermission(Permissions.Reports.ViewPurchases)]
     [EndpointSummary("Supplier report")]
     [ProducesResponseType(typeof(SupplierReportDto), StatusCodes.Status200OK)]
     [ProducesResponseType(StatusCodes.Status400BadRequest)]
     public Task<ActionResult<SupplierReportDto>> Suppliers([FromQuery] ReportFilterDto filter, CancellationToken cancellationToken)
-        => Execute(filter, () => _reports.GetSuppliersAsync(filter, cancellationToken));
+        => Execute(filter, () => _reports.GetSuppliersAsync(filter, cancellationToken), cancellationToken);
 
     [HttpGet("profit")]
-    [Authorize(Roles = "Admin,Manager")]
+    [RequirePermission(Permissions.Reports.ViewProfit)]
     [EndpointSummary("Profit report")]
     [ProducesResponseType(typeof(ProfitReportDto), StatusCodes.Status200OK)]
     [ProducesResponseType(StatusCodes.Status400BadRequest)]
     public Task<ActionResult<ProfitReportDto>> Profit([FromQuery] ReportFilterDto filter, CancellationToken cancellationToken)
-        => Execute(filter, () => _reports.GetProfitAsync(filter, cancellationToken));
+        => Execute(filter, () => _reports.GetProfitAsync(filter, cancellationToken), cancellationToken);
 
     [HttpGet("stock-transactions")]
+    [RequirePermission(Permissions.Reports.ViewDashboard, Permissions.Reports.ViewSales, Permissions.Inventory.ViewMovements)]
     [EndpointSummary("Stock movement report")]
     [ProducesResponseType(typeof(StockMovementReportDto), StatusCodes.Status200OK)]
     [ProducesResponseType(StatusCodes.Status400BadRequest)]
     public Task<ActionResult<StockMovementReportDto>> StockTransactions([FromQuery] ReportFilterDto filter, CancellationToken cancellationToken)
-        => Execute(filter, () => _reports.GetStockMovementsAsync(filter, cancellationToken));
+        => Execute(filter, () => _reports.GetStockMovementsAsync(filter, cancellationToken), cancellationToken);
 
     [HttpGet("export/{reportType}")]
-    [Authorize(Roles = "Admin,Manager")]
+    [RequirePermission(Permissions.Reports.Export)]
     [EnableRateLimiting("ExportLimiter")]
     [EndpointSummary("Export a report as CSV, Excel, or PDF")]
     [ProducesResponseType(StatusCodes.Status200OK)]
@@ -127,7 +136,7 @@ public class ReportsController : ControllerBase
     }
 
     [HttpGet("export/composite")]
-    [Authorize(Roles = "Admin,Manager")]
+    [RequirePermission(Permissions.Reports.Export)]
     [EnableRateLimiting("ExportLimiter")]
     [EndpointSummary("Export a highly detailed composite report")]
     [ProducesResponseType(StatusCodes.Status200OK)]
@@ -151,11 +160,15 @@ public class ReportsController : ControllerBase
         }
     }
 
-    private async Task<ActionResult<T>> Execute<T>(ReportFilterDto filter, Func<Task<T>> action)
+    private async Task<ActionResult<T>> Execute<T>(ReportFilterDto filter, Func<Task<T>> action, CancellationToken cancellationToken)
     {
-        if (User.IsInRole("Sales") && !User.IsInRole("Admin") && !User.IsInRole("Manager"))
+        var userId = User.FindFirstValue(ClaimTypes.NameIdentifier);
+        var canViewAllSales = !string.IsNullOrEmpty(userId)
+                              && await _permissionService.HasPermissionAsync(userId, Permissions.Sales.ViewAll, cancellationToken);
+
+        if (!canViewAllSales)
         {
-            filter.UserId = User.FindFirstValue(ClaimTypes.NameIdentifier);
+            filter.UserId = userId;
         }
 
         try

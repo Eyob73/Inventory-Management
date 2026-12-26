@@ -1,7 +1,9 @@
 using System.Security.Claims;
+using Inventory_Management.Api.Authorization;
 using Inventory_Management.Application.DTOs.Common;
 using Inventory_Management.Application.DTOs.Product;
 using Inventory_Management.Application.Interfaces.Services;
+using Inventory_Management.Domain.Constants;
 using Microsoft.AspNetCore.Authorization;
 using Microsoft.AspNetCore.Http;
 using Microsoft.AspNetCore.Mvc;
@@ -17,16 +19,23 @@ namespace Inventory_Management.Api.Controllers;
 public class ProductVariantsController : ControllerBase
 {
     private readonly IProductVariantService _variantService;
+    private readonly IPermissionService _permissionService;
 
-    public ProductVariantsController(IProductVariantService variantService)
+    public ProductVariantsController(IProductVariantService variantService, IPermissionService permissionService)
     {
         _variantService = variantService;
+        _permissionService = permissionService;
     }
 
-    private bool IncludeCost()
-        => !(User?.IsInRole("Sales") == true && User?.IsInRole("Admin") != true && User?.IsInRole("Manager") != true);
+    private async Task<bool> IncludeCostAsync(CancellationToken cancellationToken)
+    {
+        var userId = User?.FindFirstValue(ClaimTypes.NameIdentifier);
+        return !string.IsNullOrEmpty(userId)
+               && await _permissionService.HasPermissionAsync(userId, Permissions.Products.ManagePricing, cancellationToken);
+    }
 
     [HttpGet("variants/attributes")]
+    [RequirePermission(Permissions.Products.View)]
     [EndpointSummary("Retrieve tenant variant attributes and values")]
     [ProducesResponseType(typeof(IReadOnlyList<VariantAttributeDto>), StatusCodes.Status200OK)]
     public async Task<ActionResult<IReadOnlyList<VariantAttributeDto>>> GetAttributes(CancellationToken cancellationToken = default)
@@ -36,17 +45,19 @@ public class ProductVariantsController : ControllerBase
     }
 
     [HttpGet("variants")]
+    [RequirePermission(Permissions.Products.View)]
     [EndpointSummary("Search and filter product variants")]
     [ProducesResponseType(typeof(PagedResponse<ProductVariantDto>), StatusCodes.Status200OK)]
     public async Task<ActionResult<PagedResponse<ProductVariantDto>>> Search(
         [FromQuery] ProductVariantSearchFilterDto filter,
         CancellationToken cancellationToken = default)
     {
-        var result = await _variantService.SearchAsync(filter, IncludeCost(), cancellationToken);
+        var result = await _variantService.SearchAsync(filter, await IncludeCostAsync(cancellationToken), cancellationToken);
         return Ok(result);
     }
 
     [HttpGet("products/{productId:guid}/variants")]
+    [RequirePermission(Permissions.Products.View)]
     [EndpointSummary("Retrieve variants for a specific product")]
     [ProducesResponseType(typeof(IReadOnlyList<ProductVariantDto>), StatusCodes.Status200OK)]
     [ProducesResponseType(StatusCodes.Status404NotFound)]
@@ -56,7 +67,7 @@ public class ProductVariantsController : ControllerBase
     {
         try
         {
-            var variants = await _variantService.GetByProductIdAsync(productId, IncludeCost(), cancellationToken);
+            var variants = await _variantService.GetByProductIdAsync(productId, await IncludeCostAsync(cancellationToken), cancellationToken);
             return Ok(variants);
         }
         catch (KeyNotFoundException ex)
@@ -66,6 +77,7 @@ public class ProductVariantsController : ControllerBase
     }
 
     [HttpGet("variants/{id:guid}")]
+    [RequirePermission(Permissions.Products.View)]
     [EndpointSummary("Retrieve an individual variant by ID")]
     [ProducesResponseType(typeof(ProductVariantDto), StatusCodes.Status200OK)]
     [ProducesResponseType(StatusCodes.Status404NotFound)]
@@ -75,7 +87,7 @@ public class ProductVariantsController : ControllerBase
     {
         try
         {
-            var variant = await _variantService.GetByIdAsync(id, IncludeCost(), cancellationToken);
+            var variant = await _variantService.GetByIdAsync(id, await IncludeCostAsync(cancellationToken), cancellationToken);
             return Ok(variant);
         }
         catch (KeyNotFoundException ex)
@@ -85,7 +97,7 @@ public class ProductVariantsController : ControllerBase
     }
 
     [HttpPost("products/{productId:guid}/variants")]
-    [Authorize(Roles = "Admin,Manager")]
+    [RequirePermission(Permissions.Products.ManageVariants)]
     [EndpointSummary("Add a new variant to an existing product")]
     [ProducesResponseType(typeof(ProductVariantDto), StatusCodes.Status201Created)]
     [ProducesResponseType(StatusCodes.Status400BadRequest)]
@@ -116,7 +128,7 @@ public class ProductVariantsController : ControllerBase
     }
 
     [HttpPut("variants/{id:guid}")]
-    [Authorize(Roles = "Admin,Manager")]
+    [RequirePermission(Permissions.Products.ManageVariants)]
     [EndpointSummary("Update a product variant")]
     [ProducesResponseType(typeof(ProductVariantDto), StatusCodes.Status200OK)]
     [ProducesResponseType(StatusCodes.Status400BadRequest)]
@@ -150,7 +162,7 @@ public class ProductVariantsController : ControllerBase
     }
 
     [HttpPatch("variants/{id:guid}/status")]
-    [Authorize(Roles = "Admin,Manager")]
+    [RequirePermission(Permissions.Products.ManageVariants)]
     [EndpointSummary("Activate or deactivate a product variant")]
     [ProducesResponseType(typeof(ProductVariantDto), StatusCodes.Status200OK)]
     [ProducesResponseType(StatusCodes.Status404NotFound)]
@@ -171,7 +183,7 @@ public class ProductVariantsController : ControllerBase
     }
 
     [HttpDelete("variants/{id:guid}")]
-    [Authorize(Roles = "Admin,Manager")]
+    [RequirePermission(Permissions.Products.ManageVariants)]
     [EndpointSummary("Remove a product variant safely (soft-delete if it has transaction history, permanent delete otherwise)")]
     [ProducesResponseType(typeof(DeleteVariantResultDto), StatusCodes.Status200OK)]
     [ProducesResponseType(StatusCodes.Status400BadRequest)]

@@ -1,6 +1,8 @@
+using Inventory_Management.Api.Authorization;
 using Inventory_Management.Application.DTOs.Common;
 using Inventory_Management.Application.DTOs.User;
 using Inventory_Management.Application.Interfaces.Services;
+using Inventory_Management.Domain.Constants;
 using Microsoft.AspNetCore.Authorization;
 using Microsoft.AspNetCore.Http;
 using Microsoft.AspNetCore.Mvc;
@@ -24,6 +26,7 @@ public class UsersController : ControllerBase
     }
 
     [HttpGet]
+    [RequirePermission(Permissions.Users.View)]
     [EndpointSummary("Retrieve all users")]
     [EndpointDescription("Fetches a complete list of users registered in the system or tenant.")]
     [ProducesResponseType(typeof(IEnumerable<UserDto>), StatusCodes.Status200OK)]
@@ -34,6 +37,7 @@ public class UsersController : ControllerBase
     }
 
     [HttpGet("paged")]
+    [RequirePermission(Permissions.Users.View)]
     [EndpointSummary("Retrieve users with pagination")]
     [EndpointDescription("Fetches a paginated list of users with optional search filtering.")]
     [ProducesResponseType(typeof(PagedResponse<UserDto>), StatusCodes.Status200OK)]
@@ -51,6 +55,7 @@ public class UsersController : ControllerBase
     }
 
     [HttpGet("{id}")]
+    [RequirePermission(Permissions.Users.View)]
     [EndpointSummary("Retrieve a user by ID")]
     [EndpointDescription("Fetches detailed user profile and assigned roles by user ID.")]
     [ProducesResponseType(typeof(UserDto), StatusCodes.Status200OK)]
@@ -65,7 +70,7 @@ public class UsersController : ControllerBase
     }
 
     [HttpPost]
-    [Authorize(Roles = "Admin,SystemAdmin")]
+    [RequirePermission(Permissions.Users.Create)]
     [EndpointSummary("Create a new user")]
     [EndpointDescription("Registers a new user account with initial role and tenant association.")]
     [ProducesResponseType(typeof(UserDto), StatusCodes.Status201Created)]
@@ -120,14 +125,33 @@ public class UsersController : ControllerBase
     }
 
     [HttpPut("{id}")]
-    [Authorize(Roles = "Admin,SystemAdmin")]
+    [RequirePermission(Permissions.Users.Edit)]
     [EndpointSummary("Update an existing user")]
     [EndpointDescription("Updates user profile details, tenant assignment, or assigned roles.")]
     [ProducesResponseType(typeof(UserDto), StatusCodes.Status200OK)]
     [ProducesResponseType(StatusCodes.Status400BadRequest)]
+    [ProducesResponseType(StatusCodes.Status403Forbidden)]
     [ProducesResponseType(StatusCodes.Status404NotFound)]
-    public async Task<ActionResult<UserDto>> Update(string id, [FromBody] UpdateUserDto dto, CancellationToken cancellationToken = default)
+    public async Task<ActionResult<UserDto>> Update(
+        string id,
+        [FromBody] UpdateUserDto dto,
+        [FromServices] IPermissionService permissionService,
+        CancellationToken cancellationToken = default)
     {
+        // Enforce dedicated roles.assign permission when modifying a user's role
+        if (!string.IsNullOrWhiteSpace(dto.Role))
+        {
+            var actorId = User.FindFirstValue(ClaimTypes.NameIdentifier);
+            var existing = await _userService.GetByIdAsync(id, cancellationToken);
+            if (existing != null && !existing.Roles.Any(r => string.Equals(r, dto.Role.Trim(), StringComparison.OrdinalIgnoreCase)))
+            {
+                if (string.IsNullOrEmpty(actorId) || !await permissionService.HasPermissionAsync(actorId, Permissions.Users.AssignRoles, cancellationToken))
+                {
+                    return StatusCode(StatusCodes.Status403Forbidden, new { detail = "You do not have permission to assign roles." });
+                }
+            }
+        }
+
         var (success, user, errors) = await _userService.UpdateAsync(id, dto, cancellationToken);
         if (!success)
         {
@@ -141,7 +165,7 @@ public class UsersController : ControllerBase
     }
 
     [HttpDelete("{id}")]
-    [Authorize(Roles = "Admin,SystemAdmin")]
+    [RequirePermission(Permissions.Users.Delete)]
     [EndpointSummary("Delete a user account")]
     [EndpointDescription("Removes a user account permanently from the system.")]
     [ProducesResponseType(StatusCodes.Status204NoContent)]
@@ -162,7 +186,7 @@ public class UsersController : ControllerBase
     }
 
     [HttpPost("{id}/toggle-lock")]
-    [Authorize(Roles = "Admin,SystemAdmin")]
+    [RequirePermission(Permissions.Users.Deactivate)]
     [EndpointSummary("Toggle user lockout status")]
     [EndpointDescription("Locks or unlocks a user account to grant or revoke system access.")]
     [ProducesResponseType(StatusCodes.Status200OK)]

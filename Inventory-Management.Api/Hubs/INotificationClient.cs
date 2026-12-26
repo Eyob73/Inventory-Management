@@ -8,4 +8,5 @@ public interface INotificationClient
     Task NotificationRead(Guid notificationId);
     Task AllNotificationsRead();
     Task NotificationDeleted(Guid notificationId);
+    Task PermissionsUpdated(object payload);
 }
