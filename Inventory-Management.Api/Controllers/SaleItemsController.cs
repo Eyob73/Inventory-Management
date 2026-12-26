@@ -1,5 +1,7 @@
+using Inventory_Management.Api.Authorization;
 using Inventory_Management.Application.DTOs.SaleItem;
 using Inventory_Management.Application.Interfaces.Services;
+using Inventory_Management.Domain.Constants;
 using Microsoft.AspNetCore.Authorization;
 using Microsoft.AspNetCore.Http;
 using Microsoft.AspNetCore.Mvc;
@@ -22,6 +24,7 @@ public class SaleItemsController : ControllerBase
     }
 
     [HttpGet]
+    [RequirePermission(Permissions.Sales.ViewAll)]
     [EndpointSummary("Retrieve all sale items")]
     [EndpointDescription("Fetches a complete list of all sale line items across all sales transactions.")]
     [ProducesResponseType(typeof(IEnumerable<SaleItemDto>), StatusCodes.Status200OK)]
@@ -32,6 +35,7 @@ public class SaleItemsController : ControllerBase
     }
 
     [HttpGet("{id:guid}")]
+    [RequirePermission(Permissions.Sales.ViewAll)]
     [EndpointSummary("Retrieve a sale item by ID")]
     [EndpointDescription("Fetches details of a specific sale line item by ID.")]
     [ProducesResponseType(typeof(SaleItemDto), StatusCodes.Status200OK)]
@@ -43,6 +47,7 @@ public class SaleItemsController : ControllerBase
     }
 
     [HttpPost]
+    [RequirePermission(Permissions.Sales.Create)]
     [EndpointSummary("Create a sale item")]
     [EndpointDescription("Adds a new line item to a sales transaction.")]
     [ProducesResponseType(typeof(SaleItemDto), StatusCodes.Status201Created)]
@@ -54,6 +59,7 @@ public class SaleItemsController : ControllerBase
     }
 
     [HttpPut("{id:guid}")]
+    [RequirePermission(Permissions.Sales.Cancel)]
     [EndpointSummary("Update a sale item")]
     [EndpointDescription("Updates quantity, unit price, or product details of an existing sale line item.")]
     [ProducesResponseType(typeof(SaleItemDto), StatusCodes.Status200OK)]
@@ -69,6 +75,7 @@ public class SaleItemsController : ControllerBase
     }
 
     [HttpDelete("{id:guid}")]
+    [RequirePermission(Permissions.Sales.Cancel)]
     [EndpointSummary("Delete a sale item")]
     [EndpointDescription("Removes a line item from a sales transaction by ID.")]
     [ProducesResponseType(StatusCodes.Status204NoContent)]

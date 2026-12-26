@@ -1,13 +1,15 @@
 using System.Security.Claims;
+using Inventory_Management.Api.Authorization;
 using Inventory_Management.Application.DTOs.Purchase;
 using Inventory_Management.Application.Interfaces.Services;
+using Inventory_Management.Domain.Constants;
 using Microsoft.AspNetCore.Authorization;
 using Microsoft.AspNetCore.Http;
 using Microsoft.AspNetCore.Mvc;
 
 namespace Inventory_Management.Api.Controllers;
 
-[Authorize(Roles = "Admin,Manager")]
+[Authorize]
 [ApiController]
 [Route("api/[controller]")]
 [Tags("Purchases")]
@@ -23,6 +25,7 @@ public class PurchasesController : ControllerBase
     }
 
     [HttpGet]
+    [RequirePermission(Permissions.Purchases.View)]
     [EndpointSummary("Retrieve all purchases")]
     [ProducesResponseType(typeof(IEnumerable<PurchaseDto>), StatusCodes.Status200OK)]
     public async Task<ActionResult<IEnumerable<PurchaseDto>>> GetAll()
@@ -32,6 +35,7 @@ public class PurchasesController : ControllerBase
     }
 
     [HttpGet("{id:guid}")]
+    [RequirePermission(Permissions.Purchases.View)]
     [EndpointSummary("Retrieve a purchase by ID")]
     [ProducesResponseType(typeof(PurchaseDto), StatusCodes.Status200OK)]
     [ProducesResponseType(StatusCodes.Status404NotFound)]
@@ -49,6 +53,7 @@ public class PurchasesController : ControllerBase
     }
 
     [HttpPost]
+    [RequirePermission(Permissions.Purchases.Create)]
     [EndpointSummary("Create a draft purchase order")]
     [ProducesResponseType(typeof(PurchaseDto), StatusCodes.Status201Created)]
     [ProducesResponseType(StatusCodes.Status400BadRequest)]
@@ -77,6 +82,7 @@ public class PurchasesController : ControllerBase
     }
 
     [HttpPut("{id:guid}")]
+    [RequirePermission(Permissions.Purchases.Edit)]
     [EndpointSummary("Update a draft purchase order")]
     [ProducesResponseType(typeof(PurchaseDto), StatusCodes.Status200OK)]
     [ProducesResponseType(StatusCodes.Status400BadRequest)]
@@ -106,6 +112,7 @@ public class PurchasesController : ControllerBase
     }
 
     [HttpPost("{id:guid}/complete")]
+    [RequirePermission(Permissions.Purchases.Receive)]
     [EndpointSummary("Complete a draft purchase and receive stock")]
     [ProducesResponseType(typeof(PurchaseDto), StatusCodes.Status200OK)]
     public async Task<ActionResult<PurchaseDto>> Complete(Guid id)
@@ -126,6 +133,7 @@ public class PurchasesController : ControllerBase
     }
 
     [HttpPost("{id:guid}/return")]
+    [RequirePermission(Permissions.Purchases.Edit)]
     [EndpointSummary("Return items from a completed purchase")]
     [ProducesResponseType(typeof(PurchaseDto), StatusCodes.Status200OK)]
     [ProducesResponseType(StatusCodes.Status400BadRequest)]
@@ -151,6 +159,7 @@ public class PurchasesController : ControllerBase
     }
 
     [HttpPost("{id:guid}/cancel")]
+    [RequirePermission(Permissions.Purchases.Edit)]
     [EndpointSummary("Cancel a purchase")]
     [ProducesResponseType(StatusCodes.Status204NoContent)]
     public async Task<IActionResult> Cancel(Guid id)
@@ -171,7 +180,7 @@ public class PurchasesController : ControllerBase
     }
 
     [HttpDelete("{id:guid}")]
-    [Authorize(Roles = "Admin")]
+    [RequirePermission(Permissions.Purchases.Delete)]
     [EndpointSummary("Delete a draft purchase")]
     [ProducesResponseType(StatusCodes.Status204NoContent)]
     public async Task<IActionResult> Delete(Guid id)

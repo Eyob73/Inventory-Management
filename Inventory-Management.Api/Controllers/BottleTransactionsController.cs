@@ -1,6 +1,8 @@
+using Inventory_Management.Api.Authorization;
 using Inventory_Management.Application.Features.BottleTransactions.DTOs;
 using Inventory_Management.Application.Features.BottleTransactions.Queries;
 using Inventory_Management.Application.DTOs.Common;
+using Inventory_Management.Domain.Constants;
 using MediatR;
 using Microsoft.AspNetCore.Authorization;
 using Microsoft.AspNetCore.Mvc;
@@ -22,12 +24,14 @@ public class BottleTransactionsController : ControllerBase
     }
 
     [HttpGet]
+    [RequirePermission(Permissions.Bottles.View)]
     public async Task<ActionResult<List<BottleTransactionDto>>> GetAll()
     {
         return Ok(await _mediator.Send(new GetBottleTransactionsQuery()));
     }
 
     [HttpGet("paged")]
+    [RequirePermission(Permissions.Bottles.View)]
     public async Task<ActionResult<PagedResponse<BottleTransactionDto>>> GetPaged([FromQuery] PagedRequest request)
     {
         return Ok(await _mediator.Send(new GetPagedBottleTransactionsQuery(request)));

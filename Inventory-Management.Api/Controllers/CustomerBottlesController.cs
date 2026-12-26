@@ -1,6 +1,8 @@
+using Inventory_Management.Api.Authorization;
 using Inventory_Management.Application.Features.CustomerBottles.DTOs;
 using Inventory_Management.Application.Features.CustomerBottles.Queries;
 using Inventory_Management.Application.DTOs.Common;
+using Inventory_Management.Domain.Constants;
 using MediatR;
 using Microsoft.AspNetCore.Authorization;
 using Microsoft.AspNetCore.Mvc;
@@ -22,24 +24,28 @@ public class CustomerBottlesController : ControllerBase
     }
 
     [HttpGet]
+    [RequirePermission(Permissions.Bottles.View, Permissions.Bottles.ManageEmpty)]
     public async Task<ActionResult<List<CustomerBottleBalanceDto>>> GetAll()
     {
         return Ok(await _mediator.Send(new GetCustomerBottleBalancesQuery()));
     }
 
     [HttpGet("paged")]
+    [RequirePermission(Permissions.Bottles.View, Permissions.Bottles.ManageEmpty)]
     public async Task<ActionResult<PagedResponse<CustomerBottleBalanceDto>>> GetPaged([FromQuery] PagedRequest request)
     {
         return Ok(await _mediator.Send(new GetPagedCustomerBottlesQuery(request)));
     }
 
     [HttpGet("{customerId}")]
+    [RequirePermission(Permissions.Bottles.View, Permissions.Bottles.ManageEmpty)]
     public async Task<ActionResult<List<CustomerBottleBalanceDto>>> GetByCustomer(Guid customerId)
     {
         return Ok(await _mediator.Send(new GetCustomerBottleBalancesQuery { CustomerId = customerId }));
     }
 
     [HttpPost("return")]
+    [RequirePermission(Permissions.Bottles.ManageEmpty)]
     public async Task<ActionResult> ReturnBottle([FromBody] Inventory_Management.Application.Features.CustomerBottles.Commands.ReturnBottleCommand command)
     {
         try

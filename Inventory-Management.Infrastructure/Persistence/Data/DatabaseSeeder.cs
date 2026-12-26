@@ -17,15 +17,8 @@ public static class DatabaseSeeder
         // Ensure database is updated to latest migration
         await context.Database.MigrateAsync();
 
-        // ─── 1. Seed Roles ─────────────────────────────────────────────────────
-        string[] roles = { "SystemAdmin", "Admin", "Manager", "Sales" };
-        foreach (var role in roles)
-        {
-            if (!await roleManager.RoleExistsAsync(role))
-            {
-                await roleManager.CreateAsync(new IdentityRole(role));
-            }
-        }
+        // ─── 1. Seed Roles & RBAC Permissions ──────────────────────────────────
+        await PermissionSeeder.SeedPermissionsAsync(context, roleManager);
 
         if (!seedDemoData)
         {

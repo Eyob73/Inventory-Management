@@ -1,5 +1,7 @@
+using Inventory_Management.Api.Authorization;
 using Inventory_Management.Application.DTOs.Customer;
 using Inventory_Management.Application.Interfaces.Services;
+using Inventory_Management.Domain.Constants;
 using Microsoft.AspNetCore.Authorization;
 using Microsoft.AspNetCore.Http;
 using Microsoft.AspNetCore.Mvc;
@@ -22,6 +24,7 @@ public class CustomersController : ControllerBase
     }
 
     [HttpGet]
+    [RequirePermission(Permissions.Customers.View)]
     [EndpointSummary("Retrieve all customers")]
     [EndpointDescription("Fetches a complete list of all registered customers in the system.")]
     [ProducesResponseType(typeof(IEnumerable<CustomerDto>), StatusCodes.Status200OK)]
@@ -32,6 +35,7 @@ public class CustomersController : ControllerBase
     }
 
     [HttpGet("{id:guid}")]
+    [RequirePermission(Permissions.Customers.View)]
     [EndpointSummary("Retrieve a customer by ID")]
     [EndpointDescription("Fetches detailed information about a specific customer, including purchase and sales history.")]
     [ProducesResponseType(typeof(CustomerDetailDto), StatusCodes.Status200OK)]
@@ -50,6 +54,7 @@ public class CustomersController : ControllerBase
     }
 
     [HttpPost]
+    [RequirePermission(Permissions.Customers.Create)]
     [EndpointSummary("Create a new customer")]
     [EndpointDescription("Creates a new customer record with contact and profile information.")]
     [ProducesResponseType(typeof(CustomerDto), StatusCodes.Status201Created)]
@@ -68,6 +73,7 @@ public class CustomersController : ControllerBase
     }
 
     [HttpPut("{id:guid}")]
+    [RequirePermission(Permissions.Customers.Edit)]
     [EndpointSummary("Update an existing customer")]
     [EndpointDescription("Updates contact and profile details for an existing customer.")]
     [ProducesResponseType(typeof(CustomerDto), StatusCodes.Status200OK)]
@@ -94,6 +100,7 @@ public class CustomersController : ControllerBase
     }
 
     [HttpDelete("{id:guid}")]
+    [RequirePermission(Permissions.Customers.Delete)]
     [EndpointSummary("Delete a customer")]
     [EndpointDescription("Removes a customer record from the system if no sales records are attached.")]
     [ProducesResponseType(StatusCodes.Status204NoContent)]

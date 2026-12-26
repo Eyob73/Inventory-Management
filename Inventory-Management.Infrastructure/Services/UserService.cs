@@ -16,19 +16,25 @@ public class UserService : IUserService
     private readonly ICurrentTenant? _currentTenant;
     private readonly INotificationService? _notificationService;
     private readonly IBackgroundTaskQueue? _taskQueue;
+    private readonly IPermissionService? _permissionService;
+    private readonly IPermissionChangeNotifier? _permissionChangeNotifier;
 
     public UserService(
         UserManager<AppUser> userManager,
         RoleManager<IdentityRole> roleManager,
         ICurrentTenant? currentTenant = null,
         INotificationService? notificationService = null,
-        IBackgroundTaskQueue? taskQueue = null)
+        IBackgroundTaskQueue? taskQueue = null,
+        IPermissionService? permissionService = null,
+        IPermissionChangeNotifier? permissionChangeNotifier = null)
     {
         _userManager = userManager;
         _roleManager = roleManager;
         _currentTenant = currentTenant;
         _notificationService = notificationService;
         _taskQueue = taskQueue;
+        _permissionService = permissionService;
+        _permissionChangeNotifier = permissionChangeNotifier;
     }
 
     public async Task<IEnumerable<UserDto>> GetAllAsync(CancellationToken cancellationToken = default)
@@ -237,6 +243,18 @@ public class UserService : IUserService
         if (!string.IsNullOrWhiteSpace(dto.Role))
         {
             var currentRoles = await _userManager.GetRolesAsync(user);
+            var changingFromAdmin = currentRoles.Any(r => string.Equals(r, "Admin", StringComparison.OrdinalIgnoreCase))
+                && !string.Equals(dto.Role.Trim(), "Admin", StringComparison.OrdinalIgnoreCase);
+
+            if (changingFromAdmin && user.TenantId.HasValue && _permissionService != null)
+            {
+                var hasOther = await _permissionService.HasOtherActivePermissionManagerAsync(user.TenantId, user.Id, cancellationToken);
+                if (!hasOther)
+                {
+                    return (false, null, new[] { "Cannot change the role of the last active administrator who can manage permissions." });
+                }
+            }
+
             await _userManager.RemoveFromRolesAsync(user, currentRoles);
 
             if (!await _roleManager.RoleExistsAsync(dto.Role))
@@ -244,6 +262,11 @@ public class UserService : IUserService
                 await _roleManager.CreateAsync(new IdentityRole(dto.Role));
             }
             await _userManager.AddToRoleAsync(user, dto.Role);
+            _permissionService?.InvalidateUserCache(user.Id);
+            if (_permissionChangeNotifier != null)
+            {
+                await _permissionChangeNotifier.NotifyUserPermissionsUpdatedAsync(user.TenantId, user.Id, cancellationToken);
+            }
         }
 
         var userDto = await MapToDtoAsync(user);
@@ -296,12 +319,26 @@ public class UserService : IUserService
             return (false, new[] { "User not found." });
         }
 
+        if (user.TenantId.HasValue && _permissionService != null)
+        {
+            var userRoles = await _userManager.GetRolesAsync(user);
+            if (userRoles.Any(r => string.Equals(r, "Admin", StringComparison.OrdinalIgnoreCase)))
+            {
+                var hasOther = await _permissionService.HasOtherActivePermissionManagerAsync(user.TenantId, user.Id, cancellationToken);
+                if (!hasOther)
+                {
+                    return (false, new[] { "Cannot delete the last active administrator who can manage permissions." });
+                }
+            }
+        }
+
         var result = await _userManager.DeleteAsync(user);
         if (!result.Succeeded)
         {
             return (false, result.Errors.Select(e => e.Description));
         }
 
+        _permissionService?.InvalidateUserCache(user.Id);
         return (true, null);
     }
 
@@ -316,6 +353,19 @@ public class UserService : IUserService
         var isCurrentlyLocked = await _userManager.IsLockedOutAsync(user);
         IdentityResult result;
 
+        if (!isCurrentlyLocked && user.TenantId.HasValue && _permissionService != null)
+        {
+            var userRoles = await _userManager.GetRolesAsync(user);
+            if (userRoles.Any(r => string.Equals(r, "Admin", StringComparison.OrdinalIgnoreCase)))
+            {
+                var hasOther = await _permissionService.HasOtherActivePermissionManagerAsync(user.TenantId, user.Id, cancellationToken);
+                if (!hasOther)
+                {
+                    return (false, isCurrentlyLocked, new[] { "Cannot deactivate the last active administrator who can manage permissions." });
+                }
+            }
+        }
+
         if (isCurrentlyLocked)
         {
             result = await _userManager.SetLockoutEndDateAsync(user, null);
@@ -329,6 +379,12 @@ public class UserService : IUserService
         if (!result.Succeeded)
         {
             return (false, isCurrentlyLocked, result.Errors.Select(e => e.Description));
+        }
+
+        _permissionService?.InvalidateUserCache(user.Id);
+        if (_permissionChangeNotifier != null)
+        {
+            await _permissionChangeNotifier.NotifyUserPermissionsUpdatedAsync(user.TenantId, user.Id, cancellationToken);
         }
 
         var nowLocked = !isCurrentlyLocked;
