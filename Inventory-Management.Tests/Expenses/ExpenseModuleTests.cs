@@ -580,4 +580,92 @@ public class ExpenseModuleTests : IDisposable
         Assert.Equal(b1.Id, b2.Id);
         Assert.Equal("idem-bud-1", b2.IdempotencyKey);
     }
+
+    [Fact]
+    public async Task Dashboard_ComputesStatCards_ForPaidAndUnpaid_AndRejectsInvalidEnumZero()
+    {
+        var user = MakeUser("user-dash", "Admin", _tenantA);
+        var fx = CreateFixture(nameof(Dashboard_ComputesStatCards_ForPaidAndUnpaid_AndRejectsInvalidEnumZero), _tenantA, user.UserId);
+        var cats = await fx.Categories.GetAllAsync(user);
+        var methods = await fx.Methods.GetAllAsync(user);
+        var today = ExpenseDateRangeHelper.StartOfDay(DateTime.UtcNow);
+        var prevMonthDate = new DateTime(today.Year, today.Month, 1, 0, 0, 0, DateTimeKind.Utc).AddDays(-2);
+
+        // Invalid enum value 0 (previously sent by older mobile client) must be rejected
+        await Assert.ThrowsAsync<ValidationException>(() => fx.Expenses.CreateAsync(new CreateExpenseDto
+        {
+            Title = "Bad Status",
+            Amount = 100m,
+            ExpenseDate = today,
+            Status = (ExpenseStatus)0
+        }, user));
+        await Assert.ThrowsAsync<ValidationException>(() => fx.Recurring.CreateAsync(new SaveRecurringExpenseDto
+        {
+            Title = "Bad Freq",
+            ExpectedAmount = 100m,
+            StartDate = today,
+            Frequency = (RecurrenceFrequency)0
+        }, user));
+        await Assert.ThrowsAsync<ValidationException>(() => fx.Budgets.CreateAsync(new SaveExpenseBudgetDto
+        {
+            Name = "Bad Period",
+            Amount = 1000m,
+            StartDate = today,
+            EndDate = today.AddDays(10),
+            PeriodType = (BudgetPeriodType)0
+        }, user));
+
+        var fuel = cats.First(c => c.Name == "Fuel");
+        var cash = methods.First(m => m.Name == "Cash");
+
+        var paidToday = await fx.Expenses.CreateAsync(new CreateExpenseDto
+        {
+            Title = "Fuel Today",
+            Amount = 500m,
+            ExpenseDate = today,
+            CategoryId = fuel.Id,
+            PaymentMethodId = cash.Id,
+            Status = ExpenseStatus.Paid
+        }, user);
+        await Assert.ThrowsAsync<ValidationException>(() => fx.Expenses.UpdateAsync(paidToday.Id, new UpdateExpenseDto
+        {
+            Title = "Fuel Today",
+            Amount = 500m,
+            ExpenseDate = today,
+            Status = (ExpenseStatus)0
+        }, user));
+
+        await fx.Expenses.CreateAsync(new CreateExpenseDto
+        {
+            Title = "Prior Month Paid",
+            Amount = 300m,
+            ExpenseDate = prevMonthDate,
+            CategoryId = fuel.Id,
+            PaymentMethodId = cash.Id,
+            Status = ExpenseStatus.Paid
+        }, user);
+
+        await fx.Expenses.CreateAsync(new CreateExpenseDto
+        {
+            Title = "Pending Rent",
+            Amount = 1200m,
+            ExpenseDate = today,
+            CategoryId = cats.First(c => c.Name == "Rent").Id,
+            Status = ExpenseStatus.Unpaid
+        }, user);
+
+        var dash = await fx.Expenses.GetDashboardAsync("this_month", null, null, user);
+
+        Assert.Equal(800m, dash.TotalExpensesAllTime);
+        Assert.Equal(500m, dash.ExpensesToday);
+        Assert.Equal(500m, dash.ExpensesThisMonth);
+        Assert.Equal(500m, dash.TotalForSelectedRange);
+        Assert.Equal(1, dash.ExpenseCountForSelectedRange);
+        Assert.True(dash.AverageDailyExpense > 0m);
+        Assert.Equal(1, dash.UnpaidDueCount);
+        Assert.Equal(1200m, dash.UnpaidDueAmount);
+        Assert.Equal("Fuel", dash.HighestCategory?.CategoryName);
+        Assert.Single(dash.CategoryDistribution);
+        Assert.Single(dash.PaymentMethodDistribution);
+    }
 }

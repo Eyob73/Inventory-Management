@@ -17,6 +17,18 @@ public static class DatabaseSeeder
         // Ensure database is updated to latest migration
         await context.Database.MigrateAsync();
 
+        // Repair legacy expense rows written with invalid enum value '0' by older mobile clients
+        // (ExpenseStatus starts at Paid = 1, Unpaid = 2).
+        if (context.Database.IsRelational())
+        {
+            await context.Database.ExecuteSqlRawAsync("""
+                UPDATE "Expenses"
+                SET "Status" = 'Paid',
+                    "PaidAt" = COALESCE("PaidAt", "ExpenseDate")
+                WHERE "Status" = '0';
+                """);
+        }
+
         // ─── 1. Seed Roles & RBAC Permissions ──────────────────────────────────
         await PermissionSeeder.SeedPermissionsAsync(context, roleManager);
 
