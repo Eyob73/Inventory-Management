@@ -19,6 +19,9 @@ public class CreateExpenseValidator : AbstractValidator<CreateExpenseDto>
         RuleFor(x => x.ExpenseDate)
             .NotEqual(default(DateTime)).WithMessage("Expense date is required.");
 
+        RuleFor(x => x.Status)
+            .IsInEnum().WithMessage("Expense status must be Paid or Unpaid.");
+
         RuleFor(x => x.Description).MaximumLength(2000);
         RuleFor(x => x.PaymentReference).MaximumLength(150);
         RuleFor(x => x.PaidTo).MaximumLength(200);
@@ -42,6 +45,9 @@ public class UpdateExpenseValidator : AbstractValidator<UpdateExpenseDto>
 
         RuleFor(x => x.ExpenseDate)
             .NotEqual(default(DateTime)).WithMessage("Expense date is required.");
+
+        RuleFor(x => x.Status)
+            .IsInEnum().WithMessage("Expense status must be Paid or Unpaid.");
 
         RuleFor(x => x.Description).MaximumLength(2000);
         RuleFor(x => x.PaymentReference).MaximumLength(150);
@@ -89,6 +95,8 @@ public class SaveRecurringExpenseValidator : AbstractValidator<SaveRecurringExpe
             .LessThanOrEqualTo(999_999_999_999.99m);
         RuleFor(x => x.IntervalCount)
             .InclusiveBetween(1, 365).WithMessage("Interval count must be between 1 and 365.");
+        RuleFor(x => x.Frequency)
+            .IsInEnum().WithMessage("Invalid recurrence frequency.");
         RuleFor(x => x.CustomIntervalDays)
             .NotNull().When(x => x.Frequency == RecurrenceFrequency.Custom)
             .WithMessage("Custom interval days is required for custom recurrence frequency.");
@@ -115,6 +123,8 @@ public class SaveExpenseBudgetValidator : AbstractValidator<SaveExpenseBudgetDto
         RuleFor(x => x.Amount)
             .GreaterThan(0).WithMessage("Budget amount must be greater than zero.")
             .LessThanOrEqualTo(999_999_999_999.99m);
+        RuleFor(x => x.PeriodType)
+            .IsInEnum().WithMessage("Invalid budget period type.");
         RuleFor(x => x.EndDate)
             .GreaterThanOrEqualTo(x => x.StartDate)
             .WithMessage("Budget end date cannot be earlier than start date.");
